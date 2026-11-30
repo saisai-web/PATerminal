@@ -222,7 +222,8 @@ export type SessionV5 = Omit<SessionV4, "version"> & {
   deletedWorkspaces: DeletedWorkspace[];
 };
 
-export type FsEntry = { name: string; isDir: boolean };
+/** changedMs = 最後に追加 / 変更された時刻（エポックからのミリ秒。取れなければ 0） */
+export type FsEntry = { name: string; isDir: boolean; changedMs: number };
 export type FsListing = { entries: FsEntry[]; truncated: boolean };
 /** 配下検索のヒット1件。depth は検索起点からの階層（1 = 直下） */
 export type FsMatch = { path: string; name: string; isDir: boolean; parent: string; depth: number };

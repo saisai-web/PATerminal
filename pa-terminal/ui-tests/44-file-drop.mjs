@@ -156,6 +156,10 @@ check("folder browser: a drop copies into the shown folder and refreshes the lis
   JSON.stringify(imported.imports.sources) === JSON.stringify(["/src/note.txt", "/src/assets"]) &&
   imported.rows.some((r) => r.includes("note.txt")) && imported.rows.some((r) => r.includes("assets")) &&
   imported.selected?.includes("note.txt") && imported.writes === 0 && imported.open, JSON.stringify(imported));
+// 既定の並びは追加・変更の新しい順なので、いま入れたものが一覧の先頭に来る
+check("folder browser: the entries just dropped come to the top of the list",
+  imported.rows.length > 2 &&
+  imported.rows.slice(0, 2).every((r) => r.includes("note.txt") || r.includes("assets")), JSON.stringify(imported.rows));
 
 // フォルダー行へ落とすとそのフォルダーへ
 await drop(["/src/other.txt"], await center(".pathbar-row.is-dir >> text=proj"));

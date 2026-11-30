@@ -12,7 +12,8 @@
 // - 「ルート」は一覧の表示先を既定のルート（新規ターミナルの起動場所 = ホーム）へ切り替える。
 //   バーの出現で .pane-body の高さが変わり、ペインの ResizeObserver が refit する
 //   （CLAUDE.md: refit → resize の順序はそのまま。ここから pty_resize は呼ばない）
-// - fs_list は開いているフォルダ1つ分だけ、操作時に直列で呼ぶ（定期実行しない）
+// - fs_list は開いているフォルダ1つ分だけ、操作時に直列で呼ぶ（定期実行しない）。
+//   500 件の打ち切りは Rust が並べた後に行うので、並び順も一緒に渡す
 // - 他機能の操作は main.ts から callback で受け取り、import の循環を作らない
 // - ブラウザーは既定 960×640 で開き、端のハンドルで大きさを変えられる（localStorage に残す）。
 //   広い間は左に「場所」列（ターミナルのフォルダー・ホーム・お気に入り・最近使った場所）を出す。
@@ -25,6 +26,10 @@
 //   一覧の上には表示中フォルダーのフルパスと、1つ上の階層へ戻る「..」行を常に出す。
 //   フルパスは区切りごとにボタンで、押すとその階層へ移る。見出しの「戻る / 進む」は
 //   このブラウザーを開いている間に辿った履歴を行き来する（閉じると捨てる）。
+//   一覧の並びは既定で「追加・変更の新しい順」（新しく入れたものが上。フォルダーとファイルを
+//   分けない）。一覧の見出し（名前 / 更新日時）を押すとその列で並べ替え、同じ列をもう一度押すと
+//   昇順 / 降順が入れ替わる。選んだ並び順は localStorage に残す。時刻は Rust が返す
+//   「変更・作成・ctime の最新」で、古い日付のままコピー / 移動してきたものも上に来る
 //   作成・移動は表示中のフォルダーに対して右下のボタンからだけ行う。行ごとの操作は
 //   パスのコピーだけで、ホバーや選択に関係なく常に押せるボタンとして行の右端に置く
 // - サイドバーの新規セッション入口（場所フライアウト）も openFolderPicker で同じブラウザーを
@@ -45,7 +50,7 @@ import {
   pictureDir,
   videoDir,
 } from "@tauri-apps/api/path";
-import { t, type MsgKey } from "../../i18n";
+import { getLang, t, type MsgKey } from "../../i18n";
 import { copyText } from "../../shared/clipboard";
 import type { Pane } from "../../terminal/pane";
 import { getHostOs, panes } from "../../workspace/state";
@@ -126,6 +131,7 @@ const ICONS = {
   up: "M8 12.5v-9M4.5 7 8 3.5 11.5 7",
   chevron: "M6 4l4 4-4 4",
   caret: "M4.5 10 8 6.5l3.5 3.5",
+  caretDown: "M4.5 6.5 8 10l3.5-3.5",
   target: "M8 2.5v2M8 11.5v2M2.5 8h2M11.5 8h2M8 5.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z",
   copy: "M5.5 5.5h7v7h-7zM3.5 10.5v-7h7",
   star: "M8 2.4l1.7 3.5 3.8.55-2.75 2.7.65 3.8L8 11.15l-3.4 1.8.65-3.8-2.75-2.7 3.8-.55z",
@@ -341,6 +347,62 @@ function saveSize(size: { w: number; h: number } | null) {
   }
 }
 
+// ---- 並び順: 既定は追加・変更の新しい順（新しく入れたものが上）。名前順はフォルダーを先にまとめる
+type SortKey = "changed" | "name";
+type Sort = { key: SortKey; desc: boolean };
+const SORT_KEY = "pa.folderBrowserSort";
+const DEFAULT_SORT: Sort = { key: "changed", desc: true };
+
+function loadSort(): Sort {
+  try {
+    const v = JSON.parse(localStorage.getItem(SORT_KEY) ?? "null");
+    if (v && (v.key === "changed" || v.key === "name") && typeof v.desc === "boolean") {
+      return { key: v.key, desc: v.desc };
+    }
+  } catch {
+    /* 既定の並び順で開く */
+  }
+  return { ...DEFAULT_SORT };
+}
+
+function saveSort(sort: Sort) {
+  try {
+    localStorage.setItem(SORT_KEY, JSON.stringify(sort));
+  } catch {
+    /* 保存できなくても今回の表示には影響しない */
+  }
+}
+
+/** 一覧の並び。打ち切りの前に Rust（fsops の sort_entries）が同じ規則で並べている */
+function compareEntries(sort: Sort): (a: FsEntry, b: FsEntry) => number {
+  return (a, b) => {
+    if (sort.key === "name") {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return sort.desc ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name);
+    }
+    const dt = a.changedMs - b.changedMs;
+    if (dt !== 0) return sort.desc ? -dt : dt;
+    return a.name.localeCompare(b.name);
+  };
+}
+
+/** 行に出す時刻: 今日は時刻だけ、今年は月日と時刻、それより前は年月日。全体はツールチップに出す */
+function entryTimeFormatter(): (ms: number) => { text: string; title: string } {
+  const lang = getLang();
+  const now = new Date();
+  const clock: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
+  const today = new Intl.DateTimeFormat(lang, clock);
+  const thisYear = new Intl.DateTimeFormat(lang, { month: "short", day: "numeric", ...clock });
+  const older = new Intl.DateTimeFormat(lang, { year: "numeric", month: "short", day: "numeric" });
+  const exact = new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "medium" });
+  return (ms) => {
+    const d = new Date(ms);
+    const sameYear = d.getFullYear() === now.getFullYear();
+    const sameDay = sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    return { text: (sameDay ? today : sameYear ? thisYear : older).format(d), title: exact.format(d) };
+  };
+}
+
 function openBrowser(
   pane: Pane,
   bar: HTMLDivElement,
@@ -393,6 +455,7 @@ function openFolderBrowser(opts: BrowserOpts, onClosed: (refocus: boolean) => vo
   let closed = false;
   let size = loadSize();
   let sideWidth = loadSideWidth();
+  let sort = loadSort();
   /** ドロップのコピー中（同時に1つだけ流す） */
   let importing = false;
   let noticeTimer = 0;
@@ -488,6 +551,15 @@ function openFolderBrowser(opts: BrowserOpts, onClosed: (refocus: boolean) => vo
   navRow.className = "pathbar-nav";
   navRow.append(backBtn, forwardBtn, upRow);
 
+  // ---- 一覧の見出し: 押した列で並べ替え、同じ列をもう一度押すと昇順 / 降順が入れ替わる
+  const sortHead = document.createElement("div");
+  sortHead.className = "pathbar-sort";
+  const sortBtns: Record<SortKey, HTMLButtonElement> = {
+    name: sortButton("name"),
+    changed: sortButton("changed"),
+  };
+  sortHead.append(sortBtns.name, sortBtns.changed);
+
   const main = document.createElement("div");
   main.className = "pathbar-main";
   // ドロップしたファイルのコピー結果
@@ -495,7 +567,7 @@ function openFolderBrowser(opts: BrowserOpts, onClosed: (refocus: boolean) => vo
   notice.className = "pathbar-notice";
   notice.setAttribute("role", "status");
   notice.hidden = true;
-  main.append(filterWrap, here, navRow, list, notice);
+  main.append(filterWrap, here, navRow, sortHead, list, notice);
   const body = document.createElement("div");
   body.className = "pathbar-body";
   body.append(side, sideGrip, main);
@@ -602,6 +674,53 @@ function openFolderBrowser(opts: BrowserOpts, onClosed: (refocus: boolean) => vo
     b.append(icon(name), text);
     b.onclick = onClick;
     return b;
+  }
+
+  function sortButton(key: SortKey) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `pathbar-sort-btn is-${key}`;
+    const text = document.createElement("span");
+    text.textContent = t(key === "name" ? "pathbar.sortName" : "pathbar.sortChanged");
+    b.append(text, icon("caretDown"));
+    b.onclick = () => setSort(key);
+    return b;
+  }
+
+  /** 見出しに今の並び順を出す（選んでいる列だけ向きの矢印を見せる） */
+  function renderSortHead() {
+    for (const key of ["name", "changed"] as const) {
+      const b = sortBtns[key];
+      const active = sort.key === key;
+      const label = b.querySelector("span")!.textContent ?? "";
+      const order = key === "changed"
+        ? t(sort.desc ? "pathbar.sortNewest" : "pathbar.sortOldest")
+        : t(sort.desc ? "pathbar.sortDesc" : "pathbar.sortAsc");
+      const text = active ? `${label}: ${order}` : label;
+      b.title = text;
+      b.setAttribute("aria-label", text);
+      b.setAttribute("aria-pressed", String(active));
+      b.querySelector("path")!.setAttribute("d", ICONS[active && !sort.desc ? "caret" : "caretDown"]);
+    }
+  }
+
+  /** 別の列はその列の既定の向き（時刻は新しい順、名前は昇順）、同じ列は向きを入れ替える */
+  function setSort(key: SortKey) {
+    sort = key === sort.key ? { key, desc: !sort.desc } : { key, desc: key === "changed" };
+    saveSort(sort);
+    renderSortHead();
+    selected = 0;
+    computeRows();
+    renderList();
+    // 打ち切られた一覧は並び順ごとに残る 500 件が変わるので、読み直して差し替える
+    // （読み込み中に切り替えたときも、古い並び順で打ち切られた結果を使わない）
+    if (loading || listing?.truncated) void refresh();
+    filter.focus();
+  }
+
+  /** 表示中の並び順で1フォルダー分を読む（打ち切りは Rust が並べた後に行う） */
+  function fetchListing(path: string) {
+    return invoke<FsListing>("fs_list", { path, sort: sort.key, descending: sort.desc });
   }
 
   /** 主ボタン: パスバーからはターミナルの移動、場所選びでは入口へ渡す */
@@ -1024,7 +1143,7 @@ function openFolderBrowser(opts: BrowserOpts, onClosed: (refocus: boolean) => vo
       if (e.name.startsWith(".") && !q.startsWith(".")) return false;
       return !q || e.name.toLowerCase().includes(q);
     });
-    entries.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1));
+    entries.sort(compareEntries(sort));
     rows = entries.map((entry) => ({ entry, path: joinPath(current, entry.name) }));
     selected = Math.min(selected, Math.max(0, rows.length - 1));
   }
@@ -1043,6 +1162,7 @@ function openFolderBrowser(opts: BrowserOpts, onClosed: (refocus: boolean) => vo
       list.append(message(filter.value ? t("exp.noMatch") : t("pathbar.empty"), "is-muted"));
       return;
     }
+    const formatTime = entryTimeFormatter();
     rows.forEach((row, i) => {
       const item = document.createElement("div");
       item.className = "pathbar-row";
@@ -1055,7 +1175,15 @@ function openFolderBrowser(opts: BrowserOpts, onClosed: (refocus: boolean) => vo
       const name = document.createElement("span");
       name.className = "pathbar-row-name";
       name.textContent = row.entry.name;
-      item.append(icon(row.entry.isDir ? "folder" : "file"), name, rowCopyButton(row.path));
+      // 追加・変更の時刻（取れなかったエントリは空のまま）
+      const time = document.createElement("span");
+      time.className = "pathbar-row-time";
+      if (row.entry.changedMs > 0) {
+        const shown = formatTime(row.entry.changedMs);
+        time.textContent = shown.text;
+        time.title = shown.title;
+      }
+      item.append(icon(row.entry.isDir ? "folder" : "file"), name, time, rowCopyButton(row.path));
       if (row.entry.isDir) item.append(icon("chevron", "pathbar-row-chevron"));
       item.onmousemove = () => {
         if (selected === i) return;
@@ -1136,7 +1264,7 @@ function openFolderBrowser(opts: BrowserOpts, onClosed: (refocus: boolean) => vo
     // 速い応答ではローディング表示を出さない（ちらつき防止）
     const spinner = window.setTimeout(() => { if (my === token && loading) renderList(); }, 120);
     try {
-      const result = await invoke<FsListing>("fs_list", { path: target });
+      const result = await fetchListing(target);
       if (my !== token || closed) return;
       listing = result;
     } catch (e) {
@@ -1154,7 +1282,7 @@ function openFolderBrowser(opts: BrowserOpts, onClosed: (refocus: boolean) => vo
   async function refresh(select?: string) {
     const my = ++token;
     try {
-      const result = await invoke<FsListing>("fs_list", { path: current });
+      const result = await fetchListing(current);
       if (my !== token || closed) return;
       listing = result;
       error = null;
@@ -1162,6 +1290,8 @@ function openFolderBrowser(opts: BrowserOpts, onClosed: (refocus: boolean) => vo
       if (my !== token || closed) return;
       error = String(e);
     }
+    // 読み込み中の navigate を追い越したときは、こちらの結果で読み込みを終える
+    loading = false;
     computeRows();
     const i = select === undefined ? -1 : rows.findIndex((r) => r.entry.name === select);
     if (i >= 0) selected = i;
@@ -1335,6 +1465,7 @@ function openFolderBrowser(opts: BrowserOpts, onClosed: (refocus: boolean) => vo
 
   position();
   renderCrumbs();
+  renderSortHead();
   void navigate(opts.start);
   filter.focus();
 }

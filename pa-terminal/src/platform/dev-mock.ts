@@ -33,8 +33,14 @@ if (!w.__TAURI_INTERNALS__) {
   const ipcLog: { cmd: string; id: string; t: number }[] = [];
   w.__ipcLog = ipcLog;
 
-  // fs_list 用のモックファイルツリー（読み取り専用エクスプローラーのテスト用）
-  const mockFsTree: Record<string, { name: string; isDir: boolean }[]> = {
+  // fs_list 用のモックファイルツリー（読み取り専用エクスプローラーのテスト用）。
+  // changedMs は最後に追加 / 変更された時刻。省いたものは「1週間前から定義順に1分ずつ古い」扱い。
+  // ホームと proj には、時刻順（新しい順 / 古い順）と名前順（昇順 / 降順）がすべて違う並びに
+  // なる時刻を付けておく（時刻順ではファイルがフォルダの間に入る）
+  type MockFsEntry = { name: string; isDir: boolean; changedMs?: number };
+  const mockFsNow = Date.now();
+  const minutesAgo = (minutes: number) => mockFsNow - minutes * 60_000;
+  const mockFsTree: Record<string, MockFsEntry[]> = {
     "/": [
       { name: "home", isDir: true },
       { name: "forbidden", isDir: true }, // 開くと permission エラーを返す
@@ -43,15 +49,15 @@ if (!w.__TAURI_INTERNALS__) {
     ],
     "/home": [{ name: "user", isDir: true }],
     "/home/user": [
-      { name: "proj", isDir: true },
+      { name: "proj", isDir: true, changedMs: minutesAgo(5) },
       { name: ".config", isDir: true },
-      { name: "big", isDir: true }, // 500件で打ち切られる巨大ディレクトリ
-      { name: "readme.md", isDir: false },
+      { name: "big", isDir: true, changedMs: minutesAgo(3 * 24 * 60) }, // 500件で打ち切られる巨大ディレクトリ
+      { name: "readme.md", isDir: false, changedMs: minutesAgo(60) },
       { name: ".hidden-file", isDir: false },
     ],
     "/home/user/proj": [
-      { name: "src", isDir: true },
-      { name: "main.ts", isDir: false },
+      { name: "src", isDir: true, changedMs: minutesAgo(120) },
+      { name: "main.ts", isDir: false, changedMs: minutesAgo(10) },
     ],
     "/home/user/proj/src": [],
     "/tmp": [],
@@ -74,6 +80,9 @@ if (!w.__TAURI_INTERNALS__) {
     });
   }
   w.__mockFsTree = mockFsTree;
+  // 並び順が Rust へ渡っているか・読み直したかの検証用
+  const fsListCalls: { path: string; sort: string; descending: boolean }[] = [];
+  w.__fsListCalls = fsListCalls;
   const fsCreatedDirs: string[] = [];
   w.__fsCreatedDirs = fsCreatedDirs;
   const fsTrashed: string[] = [];
@@ -266,21 +275,34 @@ if (!w.__TAURI_INTERNALS__) {
         }
         case "fs_list": {
           const path = args.path as string;
+          const sort = args.sort as string;
+          const descending = args.descending as boolean;
+          fsListCalls.push({ path, sort, descending });
           if (path === "/forbidden") throw new Error("permission denied (mock)");
-          if (path === "/home/user/big") {
-            // 実装は 500 件で打ち切って truncated を立てる
-            const entries = Array.from({ length: 500 }, (_, i) => ({
-              name: `file-${String(i).padStart(4, "0")}.txt`,
-              isDir: false,
-            }));
-            return { entries, truncated: true };
-          }
-          const raw = mockFsTree[path];
+          // 600 件の巨大ディレクトリ。番号が大きいほど新しい（名前順と時刻順で残る 500 件が変わる）
+          const raw: MockFsEntry[] | undefined = path === "/home/user/big"
+            ? Array.from({ length: 600 }, (_, i) => ({
+                name: `file-${String(i).padStart(4, "0")}.txt`,
+                isDir: false,
+                changedMs: minutesAgo(10_000 - i),
+              }))
+            : mockFsTree[path];
           if (!raw) throw new Error(`no such directory (mock): ${path}`);
-          const entries = [...raw].sort(
-            (a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name),
-          );
-          return { entries, truncated: false };
+          const entries = raw.map((e, i) => ({
+            name: e.name,
+            isDir: e.isDir,
+            changedMs: e.changedMs ?? minutesAgo(7 * 24 * 60 + i),
+          }));
+          // 実装（Rust の list_dir）と同じく、並べてから 500 件で打ち切って truncated を立てる
+          entries.sort((a, b) => {
+            if (sort === "name") {
+              return Number(b.isDir) - Number(a.isDir) ||
+                (descending ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name));
+            }
+            const dt = a.changedMs - b.changedMs;
+            return (descending ? -dt : dt) || a.name.localeCompare(b.name);
+          });
+          return { entries: entries.slice(0, 500), truncated: entries.length > 500 };
         }
         case "fs_is_dir": {
           const path = args.path as string;
@@ -331,7 +353,7 @@ if (!w.__TAURI_INTERNALS__) {
           if (!name || entries.some((entry) => entry.name === name)) {
             throw new Error(`file exists (mock): ${path}`);
           }
-          entries.push({ name, isDir: true });
+          entries.push({ name, isDir: true, changedMs: Date.now() });
           mockFsTree[path] = [];
           fsCreatedDirs.push(path);
           return null;
@@ -371,7 +393,8 @@ if (!w.__TAURI_INTERNALS__) {
             const parts = normalized.split("/");
             const name = parts[parts.length - 1]!;
             const isDir = importDirs.includes(normalized);
-            destEntries.push({ name, isDir });
+            // コピーで入ってきたものは「今」追加された扱い（実機では ctime / 作成日時が今になる）
+            destEntries.push({ name, isDir, changedMs: Date.now() });
             if (isDir) mockFsTree[`${destDir === "/" ? "" : destDir}/${name}`] = [];
           }
           fsImports.push({ destDir, sources });
@@ -399,7 +422,7 @@ if (!w.__TAURI_INTERNALS__) {
             throw new Error(`already exists (mock): ${dest}`);
           }
           const [moved] = srcEntries.splice(index, 1);
-          destEntries.push(moved);
+          destEntries.push({ ...moved, changedMs: Date.now() });
           for (const key of Object.keys(mockFsTree)) {
             if (key === src || key.startsWith(`${src}/`)) {
               mockFsTree[dest + key.slice(src.length)] = mockFsTree[key];
