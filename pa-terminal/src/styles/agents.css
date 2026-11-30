@@ -407,6 +407,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  container: pathbar-main / inline-size;
 }
 .pathbar-side {
   display: none;
@@ -591,6 +592,38 @@
   opacity: 0.8;
 }
 
+/* 一覧の見出し: 押した列で並べ替える。左右の余白は行（.pathbar-list + .pathbar-row）に合わせ、
+   「名前」は行の名前、「更新日時」は行の時刻の右端に揃える */
+.pathbar-sort {
+  flex: none;
+  display: flex;
+  align-items: center;
+  margin: 2px 6px 0;
+  padding: 0 6px 0 8px;
+}
+.pathbar-sort-btn {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 4px;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  color: var(--dim);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.pathbar-sort-btn:hover { background: var(--hover); color: var(--text); }
+.pathbar-sort-btn[aria-pressed="true"] { color: var(--text); font-weight: 600; }
+/* 向きの矢印は選んでいる列だけ（幅は常に取り、切り替えで文字が動かないようにする） */
+.pathbar-sort-btn .pathbar-icon { width: 12px; height: 12px; visibility: hidden; }
+.pathbar-sort-btn[aria-pressed="true"] .pathbar-icon { visibility: visible; }
+.pathbar-sort-btn.is-name { margin-inline-start: 18px; } /* アイコン 14px + gap 8px − ボタンの余白 4px */
+.pathbar-sort-btn.is-changed { margin-inline: auto 46px; } /* 時刻より右（コピー + 矢印）50px − ボタンの余白 4px */
+
 .pathbar-list {
   flex: 1 1 auto;
   min-height: 0;
@@ -618,6 +651,18 @@
 }
 .pathbar-row:not(.is-dir) .pathbar-row-name { color: var(--dim); }
 .pathbar-row[aria-selected="true"] .pathbar-row-name { color: var(--text); }
+/* 追加・変更の時刻。名前に幅を譲り、一覧が狭いときは出さない（並べ替えは見出しでできる） */
+.pathbar-row-time {
+  flex: none;
+  color: var(--dim);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pathbar-row-time:empty { display: none; }
+@container pathbar-main (max-width: 330px) {
+  .pathbar-row-time { display: none; }
+}
 .pathbar-row-chevron { width: 12px; height: 12px; color: var(--dim); opacity: 0.6; }
 /* 行ごとのパスのコピー: 常に表示する（ホバー時だけにしない） */
 .pathbar-row-copy { width: 24px; height: 24px; margin-right: -2px; }

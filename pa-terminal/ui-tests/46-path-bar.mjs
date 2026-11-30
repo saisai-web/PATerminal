@@ -89,8 +89,8 @@ export default async function ({ browser, check, BASE_URL }) {
   await page.locator(".pane-pathbar-path").click();
   await page.waitForSelector(".pathbar-row");
   const listed = await page.$$eval(".pathbar-row .pathbar-row-name", (els) => els.map((el) => el.textContent));
-  check("browser: lists folders first and hides dotfiles",
-    JSON.stringify(listed) === JSON.stringify(["big", "proj", "readme.md"]), JSON.stringify(listed));
+  check("browser: lists the most recently added or changed first, folders and files together, and hides dotfiles",
+    JSON.stringify(listed) === JSON.stringify(["proj", "readme.md", "big"]), JSON.stringify(listed));
   check("browser: the filter has focus", await page.evaluate(() =>
     document.activeElement === document.querySelector(".pathbar-filter input")));
   check("browser: cannot move to the folder the terminal is already in",
@@ -103,7 +103,7 @@ export default async function ({ browser, check, BASE_URL }) {
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.querySelector(".pathbar-crumb[aria-current]")?.textContent === "proj");
   const inProj = await page.$$eval(".pathbar-row .pathbar-row-name", (els) => els.map((el) => el.textContent));
-  check("browser: Enter opens the filtered folder", JSON.stringify(inProj) === JSON.stringify(["src", "main.ts"]), JSON.stringify(inProj));
+  check("browser: Enter opens the filtered folder", JSON.stringify(inProj) === JSON.stringify(["main.ts", "src"]), JSON.stringify(inProj));
   await page.keyboard.press("Backspace");
   await page.waitForFunction(() => document.querySelector(".pathbar-crumb[aria-current]")?.textContent === "~");
   check("browser: Backspace on an empty filter goes up", true);
@@ -112,6 +112,75 @@ export default async function ({ browser, check, BASE_URL }) {
   check("browser: offers root, copy, favorites, Finder, new session and move actions",
     JSON.stringify(await page.$$eval(".pathbar-action span", (els) => els.map((el) => el.textContent))) ===
       JSON.stringify(["ルート", "コピー", "お気に入り", "Finderから選択", "新規セッション", "ここへ移動"]));
+  await page.keyboard.press("Escape");
+
+  // 並び順: 既定は追加・変更の新しい順。見出しを押すとその列で並べ替え、同じ列をもう一度押すと
+  // 昇順 / 降順が入れ替わる。選んだ並び順は次回も残る
+  const rowNames = () => page.$$eval(".pathbar-row .pathbar-row-name", (els) => els.map((el) => el.textContent));
+  const sortState = () => page.$$eval(".pathbar-sort-btn", (els) =>
+    els.map((b) => [b.textContent, b.getAttribute("aria-pressed"), b.title]));
+  const listCalls = () => page.evaluate(() => window.__fsListCalls.length);
+  const lastListCall = () => page.evaluate(() => window.__fsListCalls.at(-1));
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  await page.locator(".pane-pathbar-path").click();
+  await page.waitForSelector(".pathbar-row");
+  check("sort: the list header starts on Updated, newest first",
+    same(await sortState(), [["名前", "false", "名前"], ["更新日時", "true", "更新日時: 新しい順"]]) &&
+    same(await lastListCall(), { path: "/home/user", sort: "changed", descending: true }),
+    JSON.stringify([await sortState(), await lastListCall()]));
+  const shownTime = await page.evaluate(() => {
+    const el = document.querySelector(".pathbar-row .pathbar-row-time");
+    return { text: el.textContent, title: el.title, beforeCopy: el.nextElementSibling.classList.contains("pathbar-row-copy") };
+  });
+  check("sort: each row shows when it was last added or changed, with the full date in its tooltip",
+    /\d{2}:\d{2}/.test(shownTime.text) && /\d{4}/.test(shownTime.title) && shownTime.title !== shownTime.text && shownTime.beforeCopy,
+    JSON.stringify(shownTime));
+  const callsBeforeSort = await listCalls();
+  await page.locator(".pathbar-sort-btn.is-changed").click();
+  check("sort: pressing Updated again lists the oldest first",
+    same(await rowNames(), ["big", "readme.md", "proj"]) && (await sortState())[1][2] === "更新日時: 古い順",
+    JSON.stringify([await rowNames(), await sortState()]));
+  await page.locator(".pathbar-sort-btn.is-name").click();
+  check("sort: Name lists folders first, then names in ascending order",
+    same(await rowNames(), ["big", "proj", "readme.md"]) &&
+    same(await sortState(), [["名前", "true", "名前: 昇順"], ["更新日時", "false", "更新日時"]]),
+    JSON.stringify([await rowNames(), await sortState()]));
+  await page.locator(".pathbar-sort-btn.is-name").click();
+  check("sort: pressing Name again lists names in descending order, still folders first",
+    same(await rowNames(), ["proj", "big", "readme.md"]) && (await sortState())[0][2] === "名前: 降順",
+    JSON.stringify([await rowNames(), await sortState()]));
+  check("sort: re-sorting a complete listing does not read the folder again and keeps the filter focused",
+    (await listCalls()) === callsBeforeSort &&
+    await page.evaluate(() => document.activeElement === document.querySelector(".pathbar-filter input")));
+  await page.keyboard.press("Escape");
+  await page.locator(".pane-pathbar-path").click();
+  await page.waitForSelector(".pathbar-row");
+  check("sort: the chosen order is remembered for the next open",
+    same(await rowNames(), ["proj", "big", "readme.md"]) &&
+    same(await lastListCall(), { path: "/home/user", sort: "name", descending: true }),
+    JSON.stringify([await rowNames(), await lastListCall()]));
+  // 500 件で打ち切られるフォルダー: 並べた後に打ち切るので、新しい順なら最も新しい 500 件が残る。
+  // 並び順を変えると残る 500 件が変わるので読み直す
+  await page.locator(".pathbar-sort-btn.is-changed").click();
+  await page.locator(".pathbar-row", { hasText: "big" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".pathbar-row").length === 500);
+  const bigNewest = await rowNames();
+  check("sort: a truncated folder keeps its newest entries when listed newest first",
+    bigNewest[0] === "file-0599.txt" && bigNewest.at(-1) === "file-0100.txt" &&
+    (await page.locator(".pathbar-list .pathbar-msg").count()) === 1, JSON.stringify([bigNewest[0], bigNewest.at(-1)]));
+  await page.locator(".pathbar-sort-btn.is-name").click();
+  await page.waitForFunction(() =>
+    document.querySelector(".pathbar-row .pathbar-row-name")?.textContent === "file-0000.txt");
+  const bigByName = await rowNames();
+  check("sort: re-sorting a truncated folder reads it again in the new order",
+    bigByName.length === 500 && bigByName.at(-1) === "file-0499.txt" &&
+    same(await lastListCall(), { path: "/home/user/big", sort: "name", descending: false }),
+    JSON.stringify([bigByName.at(-1), await lastListCall()]));
+  await page.locator(".pathbar-sort-btn.is-changed").click();
+  await page.waitForFunction(() =>
+    document.querySelector(".pathbar-row .pathbar-row-name")?.textContent === "file-0599.txt");
+  check("sort: switching back to Updated returns to newest first",
+    await page.evaluate(() => localStorage.getItem("pa.folderBrowserSort")) === JSON.stringify({ key: "changed", desc: true }));
   await page.keyboard.press("Escape");
 
   // 大きさ: 既定は横長（960×640、画面に収める）で、広いので左に「場所」列が出る
