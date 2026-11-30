@@ -61,13 +61,17 @@ import {
   buildGroupFilterToggle,
   groupMatchesSessionGroupFilter,
   initSessionGroupFilter,
+  isSelectedInSessionGroupFilter,
   matchesSessionGroupFilter,
+  selectNewGroupInSessionGroupFilter,
 } from "./session-group-filter";
 import { createSessionNoteField } from "./session-note";
 import {
   initSessionStatusFilter,
+  isNewGroupKeptInSessionStatusFilter,
   isSessionStatusFilterActive,
   isWorkspaceInSessionFilterScope,
+  keepNewGroupInSessionStatusFilter,
   markSessionArchived,
   matchesSessionStatusFilter,
   renderSessionStatusFilterTexts,
@@ -622,8 +626,13 @@ function groupHasDisplayMatch(
   if (!groupMatchesSessionGroupFilter(group)) return false;
   const ownMatched = ancestorMatched || (!!q && group.name.toLowerCase().includes(q));
   // 従来の「すべて」では空グループも残し、検索で親名が一致したら配下を丸ごと見せる。
-  // 状態絞り込み中だけは、一致セッションを持たない空の枝を落とす。
-  if (!isSessionStatusFilterActive() && (!q || ownMatched)) return true;
+  // 状態・期間の絞り込み中だけは、一致セッションを持たない空の枝を落とす。ただし
+  // 作ったばかりのグループとチップで選んだグループは、利用者が今そこへ出したものなので残す。
+  const keepsEmpty =
+    !isSessionStatusFilterActive() ||
+    isNewGroupKeptInSessionStatusFilter(group.id) ||
+    isSelectedInSessionGroupFilter(group);
+  if (keepsEmpty && (!q || ownMatched)) return true;
   if (
     workspaces.some(
       (workspace) =>
@@ -635,6 +644,13 @@ function groupHasDisplayMatch(
   return groups
     .filter((child) => child.parentId === group.id)
     .some((child) => groupHasDisplayMatch(child, q, ownMatched, new Set(seen)));
+}
+
+/** 作ったばかりのグループを、状態・期間・グループの絞り込み中でも一覧から消さない。
+    作成側が renderSidebar の前に呼ぶ。検索は従来どおり名前の一致で決まる。 */
+export function keepNewGroupVisible(group: WorkspaceGroup): void {
+  keepNewGroupInSessionStatusFilter(group.id);
+  selectNewGroupInSessionGroupFilter(group);
 }
 
 function workspaceMatchesSearch(workspace: Workspace, query: string): boolean {

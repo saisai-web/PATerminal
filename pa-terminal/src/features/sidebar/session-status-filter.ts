@@ -19,6 +19,9 @@ let unseenArchiveCount = 0;
 // 最後に打鍵した日での絞り込み（今日から何日前まで。null は期間を問わない）。
 // 状態タブとは別軸で、状態・検索と AND する。状態タブと同じく保存しない。
 let periodDaysBack: number | null = null;
+// 作ったばかりのグループ。条件に合うセッションをまだ持たないので、そのままでは作った
+// 直後に一覧から消える。タブか期間を選び直すまでは空でも見出しを残す（保存しない）。
+const newGroupIds = new Set<string>();
 
 function isSessionStatusFilter(value: string | undefined): value is SessionStatusFilter {
   return (
@@ -67,12 +70,14 @@ export function initSessionStatusFilter(onChange: () => void): void {
       if (next === "archived") clearArchiveBadge();
       if (next === currentFilter) return;
       currentFilter = next;
+      newGroupIds.clear();
       renderPressedState();
       onChange();
     };
   }
   periodSelect.onchange = () => {
     periodDaysBack = periodSelect.value === "" ? null : Number(periodSelect.value);
+    newGroupIds.clear();
     renderPressedState();
     onChange();
   };
@@ -106,6 +111,15 @@ export function renderSessionStatusFilterTexts(): void {
 
 export function isSessionStatusFilterActive(): boolean {
   return currentFilter !== "all" || isPeriodSessionFilterActive();
+}
+
+/** 作ったグループを、絞り込みを選び直すまで一致セッションが無くても表示する対象にする。 */
+export function keepNewGroupInSessionStatusFilter(groupId: string): void {
+  newGroupIds.add(groupId);
+}
+
+export function isNewGroupKeptInSessionStatusFilter(groupId: string): boolean {
+  return newGroupIds.has(groupId);
 }
 
 /** アーカイブ画面は退避済みを全部見せる場所なので、期間はそこでは効かせない。 */

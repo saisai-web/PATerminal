@@ -55,6 +55,17 @@ export function groupMatchesSessionGroupFilter(group: WorkspaceGroup): boolean {
   return inSelectedBranch(group.id);
 }
 
+/** チップで選んだグループそのもの（配下の子グループは含めない）。 */
+export function isSelectedInSessionGroupFilter(group: WorkspaceGroup): boolean {
+  return isSessionGroupFilterActive() && selectedGroupIds.has(group.id);
+}
+
+/** 絞り込み中に作ったトップレベルグループは選択へ加え、作った直後に一覧から消さない。
+    再描画は作成側に任せる。 */
+export function selectNewGroupInSessionGroupFilter(group: WorkspaceGroup): void {
+  if (group.parentId === undefined && isSessionGroupFilterActive()) selectedGroupIds.add(group.id);
+}
+
 function topLevelGroups(): WorkspaceGroup[] {
   return sidebarEntries().filter((entry): entry is WorkspaceGroup => !isWorkspaceEntry(entry));
 }

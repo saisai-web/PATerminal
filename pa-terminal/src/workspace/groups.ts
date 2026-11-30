@@ -2,7 +2,7 @@
 // セッショングループ
 // ============================================================
 
-import { renderSidebar } from "../features/sidebar/sidebar";
+import { keepNewGroupVisible, renderSidebar } from "../features/sidebar/sidebar";
 import { scheduleSave } from "../app/session";
 import { requireFeature } from "../features/license/license";
 import { collapsedGroups, groups, workspaces } from "./state";
@@ -186,6 +186,7 @@ export function addGroup(name: string, parentId?: string): WorkspaceGroup {
   groups.push(group);
   appendSidebarEntry(group, validParent);
   if (validParent) collapsedGroups.delete(validParent);
+  keepNewGroupVisible(group);
   return group;
 }
 
