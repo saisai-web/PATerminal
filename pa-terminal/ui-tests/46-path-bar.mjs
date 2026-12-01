@@ -111,7 +111,7 @@ export default async function ({ browser, check, BASE_URL }) {
     (await page.locator(".pathbar-intro").count()) === 0);
   check("browser: offers root, copy, favorites, Finder, new session and move actions",
     JSON.stringify(await page.$$eval(".pathbar-action span", (els) => els.map((el) => el.textContent))) ===
-      JSON.stringify(["ルート", "コピー", "お気に入り", "Finderから選択", "新規セッション", "ここへ移動"]));
+      JSON.stringify(["ルート", "コピー", "お気に入り", "Finderを開く", "新規セッション", "ここへ移動"]));
   await page.keyboard.press("Escape");
 
   // 並び順: 既定は追加・変更の新しい順。見出しを押すとその列で並べ替え、同じ列をもう一度押すと
@@ -337,15 +337,19 @@ export default async function ({ browser, check, BASE_URL }) {
   check("path bar: stays after the CLI exits, dropping only the agent label",
     (await page.locator(".pane-pathbar").count()) === 1);
 
-  // Finderから選択: OS で選んだフォルダーへ一覧を移すだけで、ターミナルは動かさない
-  await page.evaluate(() => { window.__mockPickedDirectory = "/home/user/proj/src"; });
+  // Finderを開く: 表示中フォルダーを Finder で開くだけで、一覧もターミナルも動かさない
   const writesBeforeOs = await page.evaluate(() => window.__ptyWrites.length);
   await page.locator(".pane-pathbar-path").click();
   await page.waitForSelector(".pathbar-row");
-  await page.locator(".pathbar-action", { hasText: "Finderから選択" }).click();
-  await page.waitForFunction(() => document.querySelector(".pathbar-crumb[aria-current]")?.textContent === "src");
-  check("Finder: choosing a folder moves only the listing and keeps the browser open",
+  await page.locator(".pathbar-row", { hasText: "proj" }).click();
+  await page.waitForFunction(() => document.querySelector(".pathbar-crumb[aria-current]")?.textContent === "proj");
+  await page.evaluate(() => { window.__revealedPaths = []; });
+  await page.locator(".pathbar-action", { hasText: "Finderを開く" }).click();
+  await page.waitForFunction(() => window.__revealedPaths?.length === 1);
+  check("Finder: opens the shown folder in Finder and keeps the browser and terminal as they are",
+    await page.evaluate(() => window.__revealedPaths[0]) === "/home/user/proj" &&
     (await page.locator(".pathbar-pop").count()) === 1 &&
+    await page.evaluate(() => document.querySelector(".pathbar-crumb[aria-current]")?.textContent) === "proj" &&
     await page.evaluate((n) => window.__ptyWrites.length === n, writesBeforeOs));
   await page.keyboard.press("Escape");
 
