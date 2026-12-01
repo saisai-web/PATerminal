@@ -7,7 +7,6 @@ import { initAutoNote } from "./features/history/auto-note";
 import { initDirectoryChange, moveTerminalTo } from "./features/agents/change-directory";
 import { initPathBar } from "./features/agents/path-bar";
 import { setPaneGit } from "./features/agents/pane-git";
-import { pickFolderFromOs } from "./features/sidebar/new-session-location";
 import { openFileViewer } from "./features/explorer/file-viewer";
 import { initTakeover } from "./features/agents/takeover";
 import { initGitWatch } from "./features/git/git-watch";
@@ -134,7 +133,6 @@ initPathBar({
   toggleFavorite: toggleExpFavorite,
   focusPane: (pane) => setFocused(pane.id),
   newSession: (path) => void quickCreateWorkspace({ cwd: path }),
-  pickFolderFromOs,
 });
 initQuickPhrases({
   // 定型文はクリックでも選択モードの Enter でも入力のみ。実行用の改行は送らない。

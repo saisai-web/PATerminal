@@ -12,7 +12,6 @@
 // ============================================================
 
 import { homeDir } from "@tauri-apps/api/path";
-import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
 import { closeGroupMenu } from "../../shared/ctx-menu";
 import { newSessionCwd } from "../../workspace/workspace";
 import { openFolderPicker, openPathBrowserAfterCreate } from "../agents/path-bar";
@@ -20,16 +19,6 @@ import type { Workspace } from "../../workspace/types";
 import { normPath } from "../explorer/paths";
 
 export type LocationPick = (cwd: string) => void;
-
-
-/** OS のフォルダ選択ダイアログを開き、選んだフォルダを正規化して返す（キャンセルは null）。
-    ダイアログ表示でウィンドウが blur してメニューやブラウザーが閉じても、
-    Promise はそのまま解決するので呼び出し側の作成処理は続行できる */
-export function pickFolderFromOs(): Promise<string | null> {
-  return openFolderDialog({ directory: true }).then((picked) =>
-    typeof picked === "string" && picked ? normPath(picked) : null,
-  );
-}
 
 /** 作成入口のクリックで、ルート（ホーム）を onCreate に渡して即作成し、作ったセッションの
     フォルダーブラウザーを開く（onCreate が作らなかった場合は何もしない）。

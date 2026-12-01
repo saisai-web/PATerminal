@@ -76,8 +76,6 @@ type PathBarDeps = {
   focusPane: (pane: Pane) => void;
   /** フォルダーで新しいセッションを作る（サイドバーのクイック作成と同じ配置） */
   newSession: (path: string) => void;
-  /** OS のフォルダ選択（Finder / エクスプローラー）。キャンセルは null */
-  pickFolderFromOs: () => Promise<string | null>;
 };
 
 let deps: PathBarDeps | undefined;
@@ -286,11 +284,11 @@ type BrowserOpts = {
   intro?: boolean;
 };
 
-/** 「Finderから選択」の文言（ユーザーの呼び名に合わせて Finder / エクスプローラー） */
-function osPickLabel(): string {
-  if (getHostOs() === "macos") return t("pathbar.osPickMac");
-  if (getHostOs() === "windows") return t("pathbar.osPickWin");
-  return t("pathbar.osPickOther");
+/** 「Finderを開く」の文言（ユーザーの呼び名に合わせて Finder / エクスプローラー） */
+function osOpenLabel(): string {
+  if (getHostOs() === "macos") return t("pathbar.osOpenMac");
+  if (getHostOs() === "windows") return t("pathbar.osOpenWin");
+  return t("pathbar.osOpenOther");
 }
 
 // ---- 大きさ: 既定は横長（960×640、パスバー初版 380×400 の約2.5倍）。四隅の1つ + 2辺のハンドルで変えられ、
@@ -604,16 +602,9 @@ function openFolderBrowser(opts: BrowserOpts, onClosed: (refocus: boolean) => vo
   let favMenu: HTMLDivElement | null = null;
   actions.append(rootBtn, copyBtn, favBtn);
 
-  // Finder / エクスプローラーで選んだフォルダーへ一覧の表示先を移す（作成・移動は各主ボタン）
-  const osBtn = actionButton("folder", osPickLabel(), () => {
-    void d.pickFolderFromOs().then(
-      (path) => {
-        if (closed) return;
-        if (path) void navigate(path);
-        filter.focus();
-      },
-      () => {},
-    );
+  // 表示中フォルダーを Finder / エクスプローラーで開く（ブラウザーとターミナルはそのまま）
+  const osBtn = actionButton("folder", osOpenLabel(), () => {
+    void invoke("reveal_path", { path: current }).catch((e) => console.error("reveal_path failed:", e));
   });
   osBtn.classList.add("pathbar-os-pick");
   actions.append(osBtn);

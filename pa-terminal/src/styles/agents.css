@@ -780,7 +780,7 @@
   background: color-mix(in srgb, var(--accent) 85%, var(--text));
 }
 .pathbar-action:disabled { opacity: 0.4; cursor: default; }
-/* 「Finderから選択」から右は、表示中フォルダーを使う操作（新規セッション / 移動 / 決定） */
+/* 「Finderを開く」から右は、表示中フォルダーを使う操作（新規セッション / 移動 / 決定） */
 .pathbar-os-pick { margin-left: auto; }
 .pathbar-pop button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
