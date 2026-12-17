@@ -40,6 +40,7 @@ pub fn run() {
 
     builder
         .manage(pty::Panes::default())
+        .manage(agents::changes::ChangeBaselines::default())
         .manage(license::LicenseState::default())
         .manage(system::update::PendingUpdate::default())
         .manage(system::finder::PendingOpenDirs::default())
@@ -69,6 +70,11 @@ pub fn run() {
             crate::agents::list::agent_session_list,
             crate::agents::prompts::agent_session_prompts,
             crate::agents::signal::agent_signal_init,
+            crate::agents::transcript::chat_transcript,
+            crate::system::dictation::start_dictation,
+            crate::agents::changes::change_baseline,
+            crate::agents::changes::change_diff,
+            crate::agents::changes::change_forget,
             // エクスプローラー / ファイルビューア
             crate::fsops::fs_list,
             crate::fsops::fs_is_dir,

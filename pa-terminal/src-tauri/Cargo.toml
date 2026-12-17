@@ -40,6 +40,8 @@ serde_json = "1"
 # Preserve Codex config comments and replace the file atomically.
 toml_edit = "0.25"
 tempfile = "3"
+# Pane diff view: line diffs against a baseline for folders outside git.
+similar = "2"
 portable-pty = "0.9"
 # アップデート確認 + Polar ライセンス検証用。rustls で OS の OpenSSL に依存しない。
 # json は Polar への POST ボディ用
@@ -76,4 +78,5 @@ windows = { version = "0.61", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
 ] }

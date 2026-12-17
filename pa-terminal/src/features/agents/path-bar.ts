@@ -265,7 +265,7 @@ function createBar(pane: Pane): HTMLDivElement {
     if (bar.dataset.open === "true") closeBrowser?.();
     else openPathBrowser(pane);
   };
-  bar.append(agentEl, button);
+  bar.append(agentEl, button, pane.mic);
   return bar;
 }
 

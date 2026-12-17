@@ -149,6 +149,7 @@ function apply(pane: Pane, kind: string | null, now: number): void {
         scheduleSave();
       }
       recordConversation(pane);
+      pane.markChangeBaseline();
       void resolveSessionId(pane);
     } else if (!state.resolved) {
       // 保存ファイルは初回メッセージまで作られないことがある。解決まで再試行

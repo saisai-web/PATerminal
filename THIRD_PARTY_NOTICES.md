@@ -4,7 +4,7 @@ This file lists third-party components used by the official macOS universal and 
 
 This file is generated from `pa-terminal/package-lock.json`, `pa-terminal/Cargo.lock`, and the license files shipped in the installed packages. Do not edit it by hand; run `npm run generate:third-party-notices` from `pa-terminal`.
 
-Components: 390. Distinct bundled license or notice texts: 232.
+Components: 391. Distinct bundled license or notice texts: 232.
 
 ## Component inventory
 
@@ -257,6 +257,7 @@ Components: 390. Distinct bundled license or notice texts: 232.
 | Cargo | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 |
 | Cargo | signature | 2.2.0 | Apache-2.0 OR MIT |
 | Cargo | simd-adler32 | 0.3.10 | MIT |
+| Cargo | similar | 2.7.0 | Apache-2.0 |
 | Cargo | siphasher | 1.0.3 | MIT/Apache-2.0 |
 | Cargo | slab | 0.4.12 | MIT |
 | Cargo | smallvec | 1.15.2 | MIT OR Apache-2.0 |
@@ -8951,7 +8952,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 954f335b8baf5e1a
 
-Applies to: atomic-waker 1.1.2, autocfg 1.5.1, base64 0.21.7, base64 0.22.1, bitflags 1.3.2, bitflags 2.13.1, bs58 0.5.1, camino 1.2.5, cc 1.4.0, cfg-if 1.0.4, core-foundation 0.10.1, core-foundation-sys 0.8.7, core-graphics 0.25.0, core-graphics-types 0.2.0, crossbeam-channel 0.5.16, crossbeam-utils 0.8.22, curve25519-dalek-derive 0.1.1, displaydoc 0.2.7, equivalent 1.0.2, errno 0.3.14, fastrand 2.5.0, filetime 0.2.29, find-msvc-tools 0.1.9, flate2 1.1.9, fnv 1.0.7, form_urlencoded 1.2.2, glob 0.3.4, hashbrown 0.12.3, hashbrown 0.17.1, heck 0.5.0, html5ever 0.38.0, httparse 1.10.1, hyper-rustls 0.27.9, idna 1.1.0, idna_adapter 1.2.2, indexmap 1.9.3, indexmap 2.14.0, keyboard-types 0.7.0, lazy_static 1.5.0, lock_api 0.4.14, log 0.4.33, markup5ever 0.38.0, mime 0.3.17, muda 0.19.3, num-traits 0.2.19, once_cell 1.21.4, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, png 0.17.16, png 0.18.1, regex 1.13.1, regex-automata 0.4.16, regex-syntax 0.8.11, rustc_version 0.4.1, rustix 1.1.4, rustls 0.23.43, scopeguard 1.2.0, security-framework 3.7.0, security-framework-sys 2.17.0, serde_with 3.21.0, serde_with_macros 3.21.0, servo_arc 0.4.3, signal-hook-registry 1.4.8, smallvec 1.15.2, socket2 0.6.5, stable_deref_trait 1.2.1, string_cache 0.9.0, string_cache_codegen 0.6.1, tar 0.4.46, tempfile 3.27.0, tendril 0.5.1, tray-icon 0.24.2, unicode-segmentation 1.13.3, url 2.5.8, uuid 1.24.0, version_check 0.9.5, web_atoms 0.2.5, window-vibrancy 0.6.0, wry 0.55.1, xattr 1.6.1
+Applies to: atomic-waker 1.1.2, autocfg 1.5.1, base64 0.21.7, base64 0.22.1, bitflags 1.3.2, bitflags 2.13.1, bs58 0.5.1, camino 1.2.5, cc 1.4.0, cfg-if 1.0.4, core-foundation 0.10.1, core-foundation-sys 0.8.7, core-graphics 0.25.0, core-graphics-types 0.2.0, crossbeam-channel 0.5.16, crossbeam-utils 0.8.22, curve25519-dalek-derive 0.1.1, displaydoc 0.2.7, equivalent 1.0.2, errno 0.3.14, fastrand 2.5.0, filetime 0.2.29, find-msvc-tools 0.1.9, flate2 1.1.9, fnv 1.0.7, form_urlencoded 1.2.2, glob 0.3.4, hashbrown 0.12.3, hashbrown 0.17.1, heck 0.5.0, html5ever 0.38.0, httparse 1.10.1, hyper-rustls 0.27.9, idna 1.1.0, idna_adapter 1.2.2, indexmap 1.9.3, indexmap 2.14.0, keyboard-types 0.7.0, lazy_static 1.5.0, lock_api 0.4.14, log 0.4.33, markup5ever 0.38.0, mime 0.3.17, muda 0.19.3, num-traits 0.2.19, once_cell 1.21.4, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, png 0.17.16, png 0.18.1, regex 1.13.1, regex-automata 0.4.16, regex-syntax 0.8.11, rustc_version 0.4.1, rustix 1.1.4, rustls 0.23.43, scopeguard 1.2.0, security-framework 3.7.0, security-framework-sys 2.17.0, serde_with 3.21.0, serde_with_macros 3.21.0, servo_arc 0.4.3, signal-hook-registry 1.4.8, similar 2.7.0, smallvec 1.15.2, socket2 0.6.5, stable_deref_trait 1.2.1, string_cache 0.9.0, string_cache_codegen 0.6.1, tar 0.4.46, tempfile 3.27.0, tendril 0.5.1, tray-icon 0.24.2, unicode-segmentation 1.13.3, url 2.5.8, uuid 1.24.0, version_check 0.9.5, web_atoms 0.2.5, window-vibrancy 0.6.0, wry 0.55.1, xattr 1.6.1
 
 ```text
 Apache License

@@ -202,6 +202,7 @@ void listen<{ id: string; busy: boolean; busyMs: number; waiting: boolean }>("pt
     // 出力が OUTPUT_BUSY_MS 続いたときだけ実行中にする（scheduleOutputBusy）。
     // それまでは表示（実行中 / 入力待ち / 完了）も注意ドットも変えない。
     if (!pane.busy) scheduleOutputBusy(pane);
+    pane.onTerminalActivity();
     // ペアモード: busy/idle 遷移が自動ハンドオフの合図。生の遷移をそのまま渡す
     notifyPairActivity(pane, true, e.payload.busyMs, false);
     return;
@@ -211,6 +212,7 @@ void listen<{ id: string; busy: boolean; busyMs: number; waiting: boolean }>("pt
   // 通知の予約はいずれも触らない（開いただけのセッションから通知が量産されていた）。
   // 出力中に鳴った BEL は完了の合図なので、短いターンでも遷移に数える。
   const completed = pane.busy || pane.bellPending;
+  pane.onTerminalActivity(); // チャット表示中なら、ターミナルでやりとりした会話を取り込む
   pane.busy = false;
   pane.activityReady = true;
   pane.bellPending = false;

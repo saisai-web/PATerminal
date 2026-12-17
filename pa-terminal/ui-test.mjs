@@ -46,6 +46,7 @@ import groupFilter from "./ui-tests/49-group-filter.mjs";
 import themeContrast from "./ui-tests/40-theme-contrast.mjs";
 import sessionArchive from "./ui-tests/41-session-archive.mjs";
 import scrollAnchor from "./ui-tests/43-scroll-anchor.mjs";
+import chatMode from "./ui-tests/51-chat-mode.mjs";
 import fileDrop from "./ui-tests/44-file-drop.mjs";
 import sessionView from "./ui-tests/44-session-view.mjs";
 import sessionViewNavigation from "./ui-tests/45-session-view-navigation.mjs";
@@ -129,6 +130,7 @@ const independentSuites = [
   ["new-group-while-filtered", newGroupWhileFiltered],
   ["session-archive", sessionArchive],
   ["scroll-anchor", scrollAnchor],
+  ["chat-mode", chatMode],
   ["file-drop", fileDrop],
   ["finder-open", finderOpen],
 ];

@@ -23,16 +23,21 @@ import { startInlineEdit } from "../shared/inline-edit";
 import { scheduleSave } from "../app/session";
 import { getTheme } from "../features/settings/settings-panel";
 import { renderSidebar } from "../features/sidebar/sidebar";
-import { resumeCommandFor } from "../features/agents/agents";
+import { isValidSessionId, resumeCommandFor } from "../features/agents/agents";
 import { syncPathBar } from "../features/agents/path-bar";
 import { buildPaneGit } from "../features/agents/pane-git";
 import { normPath } from "../features/explorer/paths";
 import { getFocusedId, getHostOs, panes } from "../workspace/state";
 import { XTERM_MINIMUM_CONTRAST_RATIO, xtermThemeFor } from "../features/settings/themes";
 import { closePane } from "./tree";
+import { ChatView } from "../features/chat/chat-view";
+import { DiffView } from "../features/chat/diff-view";
+import { micButton } from "../features/chat/dictation";
+import { updateAgentWatch } from "../features/agents/watch";
+import { readChoicePrompt } from "../features/chat/terminal-prompt";
 import { updateWsGit } from "../features/sidebar/ws-git";
 import { markWorkspaceInput } from "../features/sidebar/recent-input";
-import type { PaneSpec, Rect, ShellKind, Workspace } from "../workspace/types";
+import type { PaneChatState, PaneSpec, Rect, ShellKind, Workspace } from "../workspace/types";
 
 export function shellForKind(kind: ShellKind): string | undefined {
   if (kind === "powershell") {
@@ -174,6 +179,12 @@ export class Pane {
   private readonly resumed: boolean;
   /** セッションメモはツリー先頭 leaf のペインバーだけに表示する。 */
   private readonly noteEl: HTMLDivElement;
+  /** 会話型 UI（TUI と切り替え / 併用） */
+  private readonly chat: ChatView;
+  /** AI が変更したファイルの差分表示 */
+  private readonly diff: DiffView;
+  /** 音声入力ボタン。パスバー（features/agents/path-bar.ts）が配置する */
+  readonly mic: HTMLButtonElement;
   private webglLoaded = false;
   /** 要素サイズの変化を拾う保険。layout() を呼び忘れた経路（モーダルの開閉など）でも
       サイズを合わせ直す。ポーリングではなくイベント駆動 */
@@ -241,9 +252,32 @@ export class Pane {
       e.stopPropagation();
       void closePane(this.ws, this.id);
     };
+    this.diff = new DiffView({ id: this.id, cwd: () => this.cwd ?? this.spec.cwd });
+    this.chat = new ChatView(
+      {
+        id: this.id,
+        tuiSessionId: () => (this.spec.agent?.kind === "claude" ? this.spec.agent.sessionId : undefined),
+        agentKind: () => this.spec.agent?.kind,
+        busy: () => this.busy,
+        waiting: () => this.waiting,
+        // ChatView の構築時点では term はまだ無い
+        choicePrompt: () => ((this.term as Terminal | undefined) ? readChoicePrompt(this.term) : null),
+        submit: (text) => this.submitFromChat(text),
+        sendRaw: (data) => this.write(data),
+        onModeChange: () => this.applyViewMode(),
+        save: () => scheduleSave(),
+      },
+      spec.chat,
+    );
     // ブランチの表示・切り替えと Pull / Push / Fetch（リポジトリ外では隠れる）
     // フォルダーは下のパスバーに出す（上のバーにはパスを出さない）
-    head.append(label, buildPaneGit(this), close);
+    // マイク（下のパスバーの Files の横に置く: path-bar.ts）: 表示中の入力先（チャットならチャット欄、それ以外はターミナル）へ音声入力
+    this.mic = micButton("pane-mic", () => {
+      setFocused(this.id);
+      if (this.chat.mode === "chat" || (this.chat.mode === "split" && this.chat.lastTouched)) this.chat.focus();
+      else this.term.focus();
+    });
+    head.append(label, this.chat.buildModeSwitch(), buildPaneGit(this), close);
     this.noteEl = document.createElement("div");
     this.noteEl.className = "pane-note";
     this.noteEl.hidden = true;
@@ -251,7 +285,10 @@ export class Pane {
 
     const body = document.createElement("div");
     body.className = "pane-body";
-    this.el.append(bar, body);
+    body.addEventListener("pointerdown", () => (this.chat.lastTouched = false), true);
+    this.el.append(bar, body, this.chat.el, this.diff.el);
+    this.el.classList.add(`view-${this.chat.mode}`);
+    if (this.chat.mode === "diff") void this.diff.refresh();
     // 最下部のフォルダ表示（cwd 未確定なら最初の OSC 7 で出る）
     syncPathBar(this);
 
@@ -902,7 +939,85 @@ export class Pane {
     this.syncViewport();
   }
 
+  /** 保存用のチャット状態（TUI のみで未使用なら undefined） */
+  chatState(): PaneChatState | undefined {
+    return this.chat.snapshot();
+  }
+
+  /**
+   * TUI / チャット / 両方 の表示切り替え。チャット単独中の xterm は display:none なので
+   * 戻したときは layout 確定後に refit → 末尾表示で viewport を測り直す
+   * （Scroll Position Jumping Up Incident と同じく、隠れていた間の出力で高さ 0 計算になる）。
+   */
+  private applyViewMode() {
+    const mode = this.chat.mode;
+    for (const m of ["tui", "chat", "split", "diff"]) this.el.classList.toggle(`view-${m}`, m === mode);
+    if (mode === "diff") void this.diff.refresh();
+    requestAnimationFrame(() => {
+      if (this.destroyed) return;
+      if (mode === "tui" || mode === "split") {
+        this.refit();
+        this.scrollToBottom();
+      }
+      if (getFocusedId() === this.id) this.focus();
+    });
+  }
+
+  /** エージェント起動を検知したとき: git 外フォルダーなら変更前の内容を記録する */
+  /** PTY 出力の開始 / 静止（activity.ts の pty:act）。ターミナルの会話をチャットへ取り込む */
+  onTerminalActivity() {
+    this.chat.onTerminalActivity();
+  }
+
+  /**
+   * チャットからの送信。ターミナルで打ったのと同じく PTY へ貼り付けて Enter を押す
+   * （チャットは外装で、入力先は常にこのターミナル）。エージェントが動いていなければ
+   * claude を起動し、検知されて起動描画が落ち着いてから送る。改行は bracketed paste で
+   * 包み、Enter は貼り付けの配送後に別送する（pair.ts の pasteToPane と同じ理由）。
+   */
+  private async submitFromChat(text: string) {
+    const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+    void this.diff.markBaseline();
+    if (!this.spec.agent?.kind) {
+      // 会話 ID が分かっていれば、その会話を再開して続ける（再起動後や claude 終了後）
+      const id = this.chat.sessionId;
+      const cmd = id && isValidSessionId(id) ? resumeCommandFor({ kind: "claude", sessionId: id }) : null;
+      this.write(`${cmd ?? "claude"}\r`);
+      const deadline = Date.now() + 20000;
+      while (!this.spec.agent?.kind) {
+        if (this.destroyed || Date.now() > deadline) throw new Error(t("chat.startFailed"));
+        await sleep(700);
+        updateAgentWatch();
+      }
+      await sleep(1500);
+    }
+    // フォルダーの信頼確認やツール承認の選択肢が出ている間は送らない（選択肢へ
+    // 打ち込まれてしまう）。チャット側がその選択肢をボタンで出して答えさせる。
+    const choiceDeadline = Date.now() + 10 * 60_000;
+    while (readChoicePrompt(this.term)) {
+      if (this.destroyed || Date.now() > choiceDeadline) throw new Error(t("chat.choiceTimeout"));
+      this.chat.onTerminalActivity();
+      await sleep(500);
+    }
+    if (this.destroyed) return;
+    const normalized = text.replace(/\r?\n/g, "\r");
+    const bracketed = this.bracketedPaste ?? this.term.modes.bracketedPasteMode;
+    await this.writeAndWait(bracketed ? `\x1b[200~${normalized}\x1b[201~` : normalized);
+    await sleep(250);
+    if (!this.destroyed) this.write("\r");
+  }
+
+  markChangeBaseline() {
+    void this.diff.markBaseline();
+  }
+
   focus() {
+    // 差分表示中は隠れたターミナルへ打鍵が入らないようにする
+    if (this.chat.mode === "diff") return;
+    if (this.chat.wantsFocus()) {
+      this.chat.focus();
+      return;
+    }
     // xterm は textarea.focus({ preventScroll: true }) を使うが、WKWebView はペイン間の
     // フォーカス移動で viewport の DOM scrollTop を動かすことがある。末尾へ飛ばすのでは
     // なく focus 前の位置（追従中なら末尾、遡り中ならその行）へ戻す。ペイン内クリックも
@@ -931,6 +1046,8 @@ export class Pane {
     if (this.refitRaf) cancelAnimationFrame(this.refitRaf);
     for (const d of this.disposables) d.dispose();
     this.disposables.length = 0;
+    this.chat.destroy();
+    this.diff.forget();
     // spawn / 自動復旧との競合時も必ず回収する（未登録 id は Rust 側で no-op）。
     await invoke("pty_kill", { id: this.id }).catch(() => {});
     this.term.dispose();
