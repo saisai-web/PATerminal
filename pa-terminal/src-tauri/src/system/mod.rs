@@ -6,6 +6,7 @@
 //! - `drop`    … OS からのファイルドロップをペインへのパス入力にする（ネイティブ横取り）
 //! - `finder`  … Finder から渡されたフォルダの受け取りとクイックアクションの設置（macOS）
 
+pub(crate) mod dictation;
 pub(crate) mod drop;
 pub(crate) mod finder;
 pub(crate) mod os;

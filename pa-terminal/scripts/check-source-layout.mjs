@@ -19,6 +19,7 @@ const allowedFeatureDirectories = new Set([
   "agents",
   "attachments",
   "broadcast",
+  "chat",
   "explorer",
   "git",
   "history",

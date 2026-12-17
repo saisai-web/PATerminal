@@ -63,6 +63,13 @@ function dropPaths({ paths, x, y }: DropPayload): void {
   if (!pane || !paths.length || !pane.alive) return;
   // ドロップは mousedown を生まないので、落とし先を自分でフォーカスする
   if (getFocusedId() !== pane.id) setFocused(pane.id);
+  // Chat と split のチャット側は下書きへ。隠れた PTY やブロードキャストには送らない。
+  const target = document.elementFromPoint(x, y);
+  if (target?.closest(".chat-view") || pane.el.classList.contains("view-chat")) {
+    pane.dropChatPaths(paths);
+    return;
+  }
+  if (pane.el.classList.contains("view-diff")) return;
   // macOS の Terminal と同じく、次の入力を続けられる空白を末尾に置く。
   // xterm の入力経路（term.input / paste）は通さず PTY へ直接書く。
   const data = `${paths.map((path) => quotePathFor(pane, path)).join(" ")} `;
@@ -107,7 +114,9 @@ function initWebView2Drop(webview: Required<WebView2>): void {
     const files = e.dataTransfer?.files;
     if (!files?.length) return;
     webview.postMessageWithAdditionalObjects({ type: "filedrop", x: e.clientX, y: e.clientY }, files);
-  });
+    // Use original paths on WebView2. Do not attach the same files again as HTML blobs.
+    if (e.target instanceof Element && e.target.closest(".chat-view")) e.stopPropagation();
+  }, true);
 }
 
 export function initDropPaths(): void {

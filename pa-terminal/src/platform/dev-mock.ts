@@ -231,6 +231,18 @@ if (!w.__TAURI_INTERNALS__) {
           setTimeout(() => channels.get(id)?.onmessage(`\x1b]7;${url}\x1b\\mock$ `), 30);
           return null;
         }
+        case "chat_transcript":
+          if (!Array.isArray(w.__chatTranscriptCalls)) w.__chatTranscriptCalls = [];
+          (w.__chatTranscriptCalls as unknown[]).push(args.sessionId);
+          return (w.__mockChatTranscript as object) ?? { found: false, unchanged: false, size: 0, entries: [] };
+        case "start_dictation":
+          w.__dictationStarted = ((w.__dictationStarted as number) ?? 0) + 1;
+          return null;
+        case "change_baseline":
+        case "change_forget":
+          return null;
+        case "change_diff":
+          return (w.__mockChangeDiff as object) ?? { mode: "none", patch: "", truncated: false };
         case "pty_write": {
           const id = args.id as string;
           const data = args.data as string;
@@ -440,6 +452,11 @@ if (!w.__TAURI_INTERNALS__) {
           if (text === undefined) throw new Error(`no such file (mock): ${path}`);
           return { text, truncated: false, binary: false };
         }
+        case "chat_store_image": {
+          const n = ((w.__storedImages as number) ?? 0) + 1;
+          w.__storedImages = n;
+          return `/mock/chat-images/paste-${n}.png`;
+        }
         case "fs_read_image": {
           // 1x1 PNG。raw IPC response と同様、数値配列ではなくバイト列を返す。
           const base64 =
@@ -460,7 +477,8 @@ if (!w.__TAURI_INTERNALS__) {
           const ids = args.ids as string[];
           (w.__ptyAgentCalls as unknown[]).push(ids);
           const byId = (w.__mockPtyAgents as Record<string, string | null> | undefined) ?? {};
-          return Object.fromEntries(ids.map((id) => [id, byId[id] ?? null]));
+          const all = (w.__mockPtyAgentAll as string | undefined) ?? null;
+          return Object.fromEntries(ids.map((id) => [id, byId[id] ?? all]));
         }
         case "agent_session_id": {
           // テストから window.__mockAgentSessionId で注入。null = 解決不能

@@ -18,10 +18,13 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub(crate) mod changes;
 pub(crate) mod codex_config;
+pub(crate) mod images;
 pub(crate) mod list;
 pub(crate) mod prompts;
 pub(crate) mod signal;
+pub(crate) mod transcript;
 
 /// kind（"claude" / "codex"）と cwd から、since_ms（epoch ミリ秒）以後に作成された
 /// セッションのIDを返す。見つからなければ null

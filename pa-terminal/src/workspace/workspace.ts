@@ -411,7 +411,10 @@ export function setActive(ws: Workspace, focusId?: string) {
   // layout/refit 後に末尾へ送っておけば、このあと Rust から解禁される保留出力も
   // 「末尾を見ている」状態のまま追従する。
   for (const w of reopening) {
-    for (const pane of w.panes.values()) pane.scrollToBottom();
+    for (const pane of w.panes.values()) {
+      pane.scrollToBottom();
+      pane.onWorkspaceShown();
+    }
   }
   // **サイズを確定させてから溜まった出力を解禁する。** 非表示中にペイン幅が変わって
   // いると、pty_set_visible が先だと旧サイズで描かれた出力（最大2MB）が新しい

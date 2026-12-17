@@ -101,6 +101,7 @@ function serialize(node: TreeNode): SerializedNode {
       // 実行中に検知したエージェント（features/agents/watch.ts が維持）。
       // 復元時はここから claude --resume <id> 等の再開コマンドを組み立てる
       agent: spec.agent,
+      chat: node.pane.chatState(),
       cwd: cwd ?? spec.cwd,
       scrollback: node.pane.snapshot(),
     };

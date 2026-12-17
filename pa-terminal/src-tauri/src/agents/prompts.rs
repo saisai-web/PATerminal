@@ -88,7 +88,7 @@ fn locate(home: &Path, r: &AgentConversationRef) -> Option<PathBuf> {
     }
 }
 
-fn claude_file(projects_dir: &Path, id: &str) -> Option<PathBuf> {
+pub(super) fn claude_file(projects_dir: &Path, id: &str) -> Option<PathBuf> {
     let name = format!("{id}.jsonl");
     std::fs::read_dir(projects_dir)
         .ok()?
@@ -175,7 +175,7 @@ fn tag_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
 }
 
 /// claude の user 行 → 入力。ツール結果・メタ行・コマンド出力は入力ではないので捨てる
-fn claude_prompt(value: &serde_json::Value) -> Option<AgentPrompt> {
+pub(super) fn claude_prompt(value: &serde_json::Value) -> Option<AgentPrompt> {
     if value.get("type").and_then(|t| t.as_str()) != Some("user")
         || value.get("isMeta").and_then(|m| m.as_bool()) == Some(true)
         || value.get("isCompactSummary").and_then(|m| m.as_bool()) == Some(true)

@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 
 use super::run::{git_output_text, run_git};
-use super::status::git_changes;
+use super::status::{git_changes, GitChanges};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,6 +176,10 @@ pub(crate) async fn git_commit_diff(root: String, hash: String) -> Result<GitCom
 #[tauri::command]
 pub(crate) async fn git_worktree_diff(cwd: String) -> Result<GitCommitDiff, String> {
     let changes = git_changes(cwd.clone()).await?;
+    worktree_diff(&cwd, changes)
+}
+
+pub(crate) fn worktree_diff(cwd: &str, changes: GitChanges) -> Result<GitCommitDiff, String> {
     if !changes.repo {
         return Err("not a git repository".into());
     }
@@ -187,18 +191,20 @@ pub(crate) async fn git_worktree_diff(cwd: String) -> Result<GitCommitDiff, Stri
     let untracked: Vec<&str> = changes
         .files
         .iter()
-        .filter(|file| file.status == "A")
+        .filter(|file| file.untracked)
         .map(|file| file.path.as_str())
         .collect();
 
     let mut bytes = Vec::new();
-    let has_head = run_git(&["-C", &cwd, "rev-parse", "--verify", "HEAD"])
+    let has_head = run_git(&["-C", cwd, "rev-parse", "--verify", "HEAD"])
         .ok()
         .is_some_and(|out| out.status.success());
     if has_head {
         let tracked = run_git(&[
             "-C",
-            &cwd,
+            cwd,
+            "-c",
+            "core.quotePath=false",
             "diff",
             "HEAD",
             "-p",
@@ -224,6 +230,8 @@ pub(crate) async fn git_worktree_diff(cwd: String) -> Result<GitCommitDiff, Stri
         let out = run_git(&[
             "-C",
             &root,
+            "-c",
+            "core.quotePath=false",
             "diff",
             "--no-index",
             "-p",
@@ -318,12 +326,17 @@ mod tests {
 
         fs::write(repo.0.join("sub/tracked.txt"), "after\n").unwrap();
         fs::write(repo.0.join("sub/new file.txt"), "one\ntwo\n").unwrap();
+        fs::write(repo.0.join("sub/追加.txt"), "new\n").unwrap();
+        test_git(&repo.0, &["add", "sub/追加.txt"]);
+        fs::write(repo.0.join("sub/未追跡.txt"), "new\n").unwrap();
         fs::write(repo.0.join("outside.txt"), "outside change\n").unwrap();
 
         let diff = git_worktree_diff(repo.0.join("sub").to_string_lossy().into_owned())
             .await
             .unwrap();
-        assert_eq!((diff.adds, diff.dels), (3, 1));
+        assert_eq!((diff.adds, diff.dels), (5, 1));
+        assert_eq!(diff.patch.matches("diff --git a/sub/追加.txt ").count(), 1);
+        assert!(diff.patch.contains("sub/未追跡.txt"));
         assert!(diff.patch.contains("sub/tracked.txt"));
         assert!(diff.patch.contains("sub/new file.txt"));
         assert!(!diff.patch.contains("outside.txt"));

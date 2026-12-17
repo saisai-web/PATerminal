@@ -16,6 +16,7 @@ src/
 │   ├── agents/             running-agent detection, resume banner, and the pane path bar / folder browser
 │   ├── attachments/        file drop handling and terminal path insertion
 │   ├── broadcast/          broadcast target picker for the toolbar toggle
+│   ├── chat/               chat skin over the terminal's claude, pane diff view, and voice input
 │   ├── explorer/           favorite folders, path helpers, and the file viewer
 │   ├── git/                Git window (file status, commit graph, branch sidebar, actions), PRs, Issues, and worktrees
 │   ├── history/            conversation / deleted-session history dialog and per-session prompt history

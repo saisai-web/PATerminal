@@ -37,7 +37,7 @@ const IMAGE_MIME: Record<string, string> = {
   heif: "image/heif",
 };
 
-function imageMime(path: string): string | null {
+export function imageMime(path: string): string | null {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");
   return dot >= 0 ? IMAGE_MIME[name.slice(dot + 1).toLowerCase()] ?? null : null;

@@ -95,6 +95,7 @@ function scheduleOutputBusy(pane: Pane): void {
     }
     pane.busy = true;
     pane.waiting = false;
+    pane.onTerminalActivity();
     updateWsActivity(pane.ws);
   }, outputBusyMs());
   outputBusyTimers.set(pane.id, timer);
@@ -202,6 +203,7 @@ void listen<{ id: string; busy: boolean; busyMs: number; waiting: boolean }>("pt
     // 出力が OUTPUT_BUSY_MS 続いたときだけ実行中にする（scheduleOutputBusy）。
     // それまでは表示（実行中 / 入力待ち / 完了）も注意ドットも変えない。
     if (!pane.busy) scheduleOutputBusy(pane);
+    pane.onTerminalActivity();
     // ペアモード: busy/idle 遷移が自動ハンドオフの合図。生の遷移をそのまま渡す
     notifyPairActivity(pane, true, e.payload.busyMs, false);
     return;
@@ -219,6 +221,7 @@ void listen<{ id: string; busy: boolean; busyMs: number; waiting: boolean }>("pt
   // BEL は完了時にも鳴るので、状態分類には使わない。
   const waiting = e.payload.waiting && pane.activityEngaged;
   pane.waiting = waiting;
+  pane.onTerminalActivity();
   pane.ws.activity = "done";
   if (completed && shouldAlert(pane.ws)) {
     // 実際の活動が静止した = 完了 / 入力待ち。見ていないセッションなら即座に通知する。
