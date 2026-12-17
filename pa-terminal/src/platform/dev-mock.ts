@@ -235,6 +235,8 @@ if (!w.__TAURI_INTERNALS__) {
           if (!Array.isArray(w.__chatTranscriptCalls)) w.__chatTranscriptCalls = [];
           (w.__chatTranscriptCalls as unknown[]).push(args.sessionId);
           return (w.__mockChatTranscript as object) ?? { found: false, unchanged: false, size: 0, entries: [] };
+        case "chat_slash_commands":
+          return (w.__mockSlashCommands as object) ?? [];
         case "start_dictation":
           w.__dictationStarted = ((w.__dictationStarted as number) ?? 0) + 1;
           return null;

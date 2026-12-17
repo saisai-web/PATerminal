@@ -71,6 +71,7 @@ pub fn run() {
             crate::agents::prompts::agent_session_prompts,
             crate::agents::signal::agent_signal_init,
             crate::agents::transcript::chat_transcript,
+            crate::agents::commands::chat_slash_commands,
             crate::agents::images::chat_store_image,
             crate::system::dictation::start_dictation,
             crate::agents::changes::change_baseline,

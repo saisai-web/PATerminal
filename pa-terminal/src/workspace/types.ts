@@ -48,7 +48,7 @@ export type PaneSpec = {
 export type PaneViewMode = "tui" | "chat" | "split" | "diff";
 
 export type ChatEntry = {
-  role: "user" | "assistant" | "tool" | "error" | "meta";
+  role: "user" | "assistant" | "tool" | "error" | "meta" | "command";
   text: string;
   /** role=tool のときのツール名 */
   tool?: string;

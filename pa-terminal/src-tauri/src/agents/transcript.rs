@@ -61,9 +61,13 @@ pub(crate) fn entries_from_line(value: &serde_json::Value) -> Vec<TranscriptEntr
         return vec![];
     }
     match value.get("type").and_then(|t| t.as_str()) {
+        // スラッシュコマンド（カスタムコマンド含む）は "command" として出す。`! cmd` は出さない。
         Some("user") => claude_prompt(value)
-            .filter(|p| !p.command)
-            .map(|p| vec![TranscriptEntry { role: "user", text: p.text, tool: None }])
+            .filter(|p| !p.command || p.text.starts_with('/'))
+            .map(|p| {
+                let role = if p.command { "command" } else { "user" };
+                vec![TranscriptEntry { role, text: p.text, tool: None }]
+            })
             .unwrap_or_default(),
         Some("assistant") => {
             let Some(blocks) = value.pointer("/message/content").and_then(|c| c.as_array()) else {
@@ -97,6 +101,11 @@ pub(crate) fn entries_from_line(value: &serde_json::Value) -> Vec<TranscriptEntr
     }
 }
 
+/// claude の会話を消すコマンド（/clear と別名の /reset・/new）
+pub(crate) fn is_clear_command(text: &str) -> bool {
+    matches!(text.split_whitespace().next(), Some("/clear" | "/reset" | "/new"))
+}
+
 fn recent_entries(mut file: impl Read + Seek, size: u64) -> std::io::Result<Vec<TranscriptEntry>> {
     let start = size.saturating_sub(MAX_READ_BYTES);
     file.seek(SeekFrom::Start(start))?;
@@ -109,6 +118,10 @@ fn recent_entries(mut file: impl Read + Seek, size: u64) -> std::io::Result<Vec<
     let mut remaining = MAX_CONTENT_BYTES;
     'lines: for line in bytes.rsplit(|&b| b == b'\n') {
         let Ok(value) = serde_json::from_slice(line) else { continue };
+        // /clear より前は消した会話。同じファイルに残っていても表示しない。
+        if claude_prompt(&value).is_some_and(|p| p.command && is_clear_command(&p.text)) {
+            break;
+        }
         for entry in entries_from_line(&value).into_iter().rev() {
             let len = entry.text.len() + entry.tool.as_ref().map_or(0, String::len);
             if len > remaining {
@@ -194,5 +207,20 @@ mod tests {
         assert_eq!(e.len(), 2);
         assert_eq!(e[1].tool.as_deref(), Some("Bash"));
         assert_eq!(e[1].text, "ls -la");
+    }
+
+    #[test]
+    fn shows_commands_and_drops_history_before_clear() {
+        let log = [
+            r#"{"type":"user","message":{"content":"old"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>\n<command-args></command-args>"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/review</command-name>\n<command-args>main</command-args>"}}"#,
+            r#"{"type":"user","message":{"content":"<bash-input>ls</bash-input>"}}"#,
+            r#"{"type":"user","message":{"content":"new"}}"#,
+        ]
+        .join("\n");
+        let entries = recent_entries(std::io::Cursor::new(&log), log.len() as u64).unwrap();
+        let got: Vec<_> = entries.iter().map(|e| (e.role, e.text.as_str())).collect();
+        assert_eq!(got, vec![("command", "/review main"), ("user", "new")]);
     }
 }

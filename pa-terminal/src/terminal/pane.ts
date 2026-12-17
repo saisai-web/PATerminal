@@ -30,7 +30,7 @@ import { normPath } from "../features/explorer/paths";
 import { getFocusedId, getHostOs, panes } from "../workspace/state";
 import { XTERM_MINIMUM_CONTRAST_RATIO, xtermThemeFor } from "../features/settings/themes";
 import { closePane } from "./tree";
-import { ChatView } from "../features/chat/chat-view";
+import { ChatView, isClearCommand } from "../features/chat/chat-view";
 import { DiffView } from "../features/chat/diff-view";
 import { micButton } from "../features/chat/dictation";
 import { liveAgentKind, resetClaudeSession, updateAgentWatch } from "../features/agents/watch";
@@ -268,6 +268,7 @@ export class Pane {
         submit: (text) => this.submitFromChat(text),
         liveAgent: () => liveAgentKind(this),
         sendRaw: (data) => this.write(data),
+        cwd: () => this.cwd ?? this.spec.cwd,
         resetSession: () => resetClaudeSession(this),
         onModeChange: () => this.applyViewMode(),
         save: () => scheduleSave(),
@@ -282,11 +283,15 @@ export class Pane {
       if (this.chat.mode === "chat" || (this.chat.mode === "split" && this.chat.lastTouched)) this.chat.focus();
       else this.term.focus();
     });
-    head.append(label, this.chat.buildModeSwitch(), buildPaneGit(this), close);
+    // 表示切り替えはブランチの行の上に専用の行で置く（分割で幅が狭くても重ならない）
+    const modes = document.createElement("div");
+    modes.className = "pane-bar-modes";
+    modes.append(this.chat.buildModeSwitch());
+    head.append(label, buildPaneGit(this), close);
     this.noteEl = document.createElement("div");
     this.noteEl.className = "pane-note";
     this.noteEl.hidden = true;
-    bar.append(head, this.noteEl);
+    bar.append(modes, head, this.noteEl);
 
     const body = document.createElement("div");
     body.className = "pane-body";
@@ -466,6 +471,7 @@ export class Pane {
       if (marksActivity) this.activityEngaged = true;
       // フォーカス通知などへの再描画は、直前の再描画と繋がって「続いた出力」に見える。
       else if (isRedrawTrigger(data)) restartOutputBusy(this);
+      this.trackTypedLine(data);
       diag.data += data.length;
       diagPush(`d:${data.length <= 4 ? JSON.stringify(data) : data.length}`);
       // 一斉入力は送信先のセッションにも同じ打鍵が届くので、全部を「直近使用」にする
@@ -986,6 +992,25 @@ export class Pane {
   /** PTY 出力の開始 / 静止（activity.ts の pty:act）。ターミナルの会話をチャットへ取り込む */
   onTerminalActivity() {
     this.chat.onTerminalActivity();
+  }
+
+  /**
+   * ターミナルで打った行を追い、claude へ /clear が送られたらチャットの表示も消す。
+   * 観察だけで入力経路には触れない。矢印などの制御入力が混じった行は判定しない。
+   */
+  private typedLine = "";
+  private trackTypedLine(data: string) {
+    for (const ch of data) {
+      if (ch === "\r") {
+        if (isClearCommand(this.typedLine) && this.spec.agent?.kind === "claude") {
+          resetClaudeSession(this);
+          this.chat.onTerminalClear();
+        }
+        this.typedLine = "";
+      } else if (ch === "\x7f") this.typedLine = this.typedLine.slice(0, -1);
+      else if (ch >= " " && this.typedLine.length < 64) this.typedLine += ch;
+      else this.typedLine = "\x00"; // 制御入力の後は行の中身が分からない
+    }
   }
 
   /**

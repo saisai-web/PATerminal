@@ -11,6 +11,10 @@ const TUI_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 await page.addInitScript((id) => {
   window.__mockPtyAgentAll = "claude";
   window.__mockAgentSessionId = id;
+  window.__mockSlashCommands = [
+    { name: "deploy", scope: "project", kind: "command" },
+    { name: "pdf", scope: "user", kind: "skill" },
+  ];
   window.__mockSessionLoad = JSON.stringify({
     version: 5,
     activeId: "alpha",
@@ -153,6 +157,40 @@ await page.waitForFunction(() => {
   return !leaf.agent.sessionId && !leaf.chat.sessionId;
 });
 check("new chat clears the pinned conversation", await page.locator(".chat-user").count() === 0);
+
+// 分割で狭くても重ならないよう、表示切り替えはブランチの行の上に置く。
+check("mode switch sits on its own row above the branch row", await page.evaluate(() => {
+  const modes = document.querySelector(".pane-bar-modes");
+  const head = document.querySelector(".pane-bar-head");
+  return !!modes?.querySelector(".pane-mode-switch") && !head.querySelector(".pane-mode-switch") &&
+    modes.getBoundingClientRect().bottom <= head.getBoundingClientRect().top + 1;
+}));
+
+// カスタムコマンド（初期スクリプトで用意）は候補に「カスタム」印付きで出て、Tab で補完できる。
+await page.fill(".chat-input", "/de");
+await page.waitForSelector(".chat-cmd-menu:not([hidden]) .chat-cmd-item");
+check("custom command suggested with a custom badge and no description", await page.evaluate(() => {
+  const first = document.querySelector(".chat-cmd-item");
+  return first.querySelector(".chat-cmd-name").textContent === "/deploy" &&
+    first.querySelector(".chat-cmd-badge.is-custom") !== null && first.children.length === 2; // 説明文は出さない
+}));
+await page.press(".chat-input", "Tab");
+check("Tab completes the command", await page.inputValue(".chat-input") === "/deploy " &&
+  await page.locator(".chat-cmd-menu").isHidden());
+await page.fill(".chat-input", "/deploy now");
+await page.press(".chat-input", "Enter");
+await page.waitForSelector(".chat-command .chat-cmd-badge.is-custom");
+check("sent custom command shows as a command", (await page.textContent(".chat-command .chat-cmd-name")) === "/deploy now");
+
+// チャットから /clear を送ると、表示中のメッセージも消える。
+await page.waitForFunction(() => window.__ptyWrites.some((w) => w.data.includes("/deploy now")));
+await page.waitForTimeout(1000);
+await page.evaluate(() => { window.__ptyWrites.length = 0; });
+await page.fill(".chat-input", "/clear");
+await page.press(".chat-input", "Escape");
+await page.press(".chat-input", "Enter");
+await page.waitForFunction(() => window.__ptyWrites.some((w) => w.data === "/clear\r"));
+check("/clear from the chat empties the chat", await page.locator(".chat-msg").count() === 0);
 await page.close();
 
 // 画像の貼り付け・HTML5 ドロップ・ネイティブのパスドロップは送信まで下書き。

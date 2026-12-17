@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) mod changes;
+pub(crate) mod commands;
 pub(crate) mod codex_config;
 pub(crate) mod images;
 pub(crate) mod list;
