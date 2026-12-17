@@ -71,8 +71,8 @@
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
-.chat-user { justify-content: flex-end; }
-.chat-user .chat-body {
+.chat-user, .chat-command { justify-content: flex-end; }
+.chat-user .chat-body, .chat-command .chat-body {
   max-width: 85%;
   white-space: pre-wrap;
   background: var(--active-bg);
@@ -348,3 +348,54 @@
   padding: 0;
   cursor: pointer;
 }
+
+/* ペインバー上段: Terminal / Chat / Terminal & Chat / diff（ブランチの行の上） */
+.pane-bar-modes { display: flex; min-width: 0; }
+.pane-bar-modes .pane-mode-switch { min-width: 0; max-width: 100%; }
+.pane-bar-modes .pane-mode-switch button {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* スラッシュコマンドの候補とバッジ */
+.chat-composer { position: relative; }
+.chat-cmd-menu {
+  position: absolute;
+  left: max(12px, calc((100% - 784px) / 2));
+  right: max(12px, calc((100% - 784px) / 2));
+  bottom: 100%;
+  margin-bottom: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px;
+  z-index: 5;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
+}
+.chat-cmd-menu[hidden] { display: none; }
+.chat-cmd-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  min-width: 0;
+}
+.chat-cmd-item.is-active, .chat-cmd-item:hover { background: var(--hover); }
+.chat-cmd-name { font-family: "SFMono-Regular", "Menlo", "Consolas", monospace; color: var(--text); }
+.chat-cmd-badge {
+  flex: none;
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  color: var(--dim);
+}
+.chat-cmd-badge.is-custom { border-color: var(--accent); color: var(--accent); }

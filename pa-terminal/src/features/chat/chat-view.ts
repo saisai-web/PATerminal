@@ -40,11 +40,26 @@ export type ChatHost = {
   choicePrompt(): ChoicePrompt | null;
   /** ターミナルへ入力して Enter（claude が動いていなければ起動してから） */
   submit(text: string): Promise<void>;
+  /** ペインの作業フォルダー（プロジェクトのカスタムコマンドを探す） */
+  cwd(): string | undefined;
   /** ターミナルへ生の入力を送る（Esc で中断、/clear など） */
   sendRaw(data: string): void;
   onModeChange(mode: PaneViewMode): void;
   save(): void;
 };
+
+type SlashCommand = { name: string; scope: "user" | "project"; kind: "command" | "skill" };
+
+/** claude の組み込みコマンド（候補に出す主なもの） */
+const BUILTIN_COMMANDS = [
+  "clear", "compact", "context", "cost", "init", "memory", "model", "review", "status", "agents", "mcp", "permissions",
+];
+const COMMANDS_TTL_MS = 30_000;
+
+/** claude の会話を消すコマンド（Rust: transcript.rs の is_clear_command と揃える） */
+export function isClearCommand(text: string): boolean {
+  return /^\/(clear|reset|new)(\s|$)/.test(text.trim());
+}
 
 type PendingMessage = ChatEntry & { images: ChatImage[]; prompt: string };
 
@@ -75,6 +90,12 @@ export class ChatView {
   private resync = false;
   private answering = false;
   private liveTimer = 0;
+  private readonly cmdMenu: HTMLDivElement;
+  private cmdItems: { name: string; custom?: SlashCommand }[] = [];
+  private cmdIndex = 0;
+  private customCommands = new Map<string, SlashCommand>();
+  private commandsAt = 0;
+  private commandsCwd?: string;
 
   constructor(host: ChatHost, saved: PaneChatState | undefined) {
     this.host = host;
@@ -93,13 +114,6 @@ export class ChatView {
     this.logEl.className = "chat-log";
     this.emptyEl = document.createElement("div");
     this.emptyEl.className = "chat-empty";
-    const hello = document.createElement("div");
-    hello.className = "chat-empty-title";
-    hello.textContent = t("chat.emptyTitle");
-    const hint = document.createElement("div");
-    hint.className = "chat-empty-hint";
-    hint.textContent = t("chat.emptyHint");
-    this.emptyEl.append(hello, hint);
 
     this.statusEl = document.createElement("div");
     this.statusEl.className = "chat-status";
@@ -112,8 +126,10 @@ export class ChatView {
     this.input.rows = 3;
     this.input.placeholder = t("chat.placeholder");
     this.input.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (this.commandMenuKey(e)) return;
       // IME 変換確定の Enter では送らない
-      if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+      if (e.key !== "Enter") return;
       if (e.shiftKey || e.altKey) return;
       e.preventDefault();
       void this.send();
@@ -121,7 +137,9 @@ export class ChatView {
     this.input.addEventListener("input", () => {
       this.autosize();
       this.syncChrome();
+      void this.updateCommandMenu();
     });
+    this.input.addEventListener("blur", () => this.hideCommandMenu());
     this.sendBtn = document.createElement("button");
     this.sendBtn.className = "chat-send";
     this.sendBtn.onclick = () => {
@@ -152,7 +170,10 @@ export class ChatView {
     const newChat = this.button(t("chat.new"), () => this.newConversation());
     newChat.title = t("chat.newTitle");
     opts.append(this.agentEl, this.sessionEl, newChat);
-    composer.append(box, opts);
+    this.cmdMenu = document.createElement("div");
+    this.cmdMenu.className = "chat-cmd-menu";
+    this.cmdMenu.hidden = true;
+    composer.append(this.cmdMenu, box, opts);
 
     this.el.append(this.logEl, this.statusEl, composer);
     this.renderLog();
@@ -237,6 +258,15 @@ export class ChatView {
     // 貼り付けの終了シーケンスなどを PTY の操作キーとして解釈させない。
     const text = this.input.value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim();
     if ((!text && !this.images.length) || this.sending) return;
+    this.hideCommandMenu();
+    // /clear はチャットの表示も一緒に消す（新しいチャットと同じ）
+    if (isClearCommand(text) && !this.images.length && this.host.agentKind() === "claude") {
+      this.input.value = "";
+      this.autosize();
+      if (await this.newConversation(text)) return;
+      this.input.value = text;
+      this.autosize();
+    }
     this.sending = true;
     this.input.value = "";
     this.autosize();
@@ -270,12 +300,23 @@ export class ChatView {
     return this.host.busy() && !this.sending && !this.images.length && !this.input.value.trim();
   }
 
-  private async newConversation() {
-    if (this.sending || this.host.agentKind() !== "claude") return;
+  private async newConversation(command = "/clear"): Promise<boolean> {
+    if (this.sending || this.host.agentKind() !== "claude") return false;
     const agent = await this.host.liveAgent().catch(() => null);
-    if (agent !== "claude" || !this.visible() || this.sending || this.host.choicePrompt() || this.host.waiting()) return;
+    if (agent !== "claude" || !this.visible() || this.sending || this.host.choicePrompt() || this.host.waiting()) return false;
     this.host.resetSession();
-    this.host.sendRaw("/clear\r");
+    this.host.sendRaw(`${command}\r`);
+    this.clearLog();
+    this.focus();
+    return true;
+  }
+
+  /** ターミナルで /clear が打たれた（Pane から）。会話 ID の付け替えは Pane 側で済ませる */
+  onTerminalClear() {
+    this.clearLog();
+  }
+
+  private clearLog() {
     this.entries = [];
     this.pending = [];
     this.sentImages.clear();
@@ -285,7 +326,108 @@ export class ChatView {
     this.renderLog();
     this.syncChrome();
     this.host.save();
-    this.focus();
+  }
+
+  // ---- slash-command suggestions ----
+
+  private async loadCommands(): Promise<void> {
+    const cwd = this.host.cwd();
+    if (cwd === this.commandsCwd && Date.now() - this.commandsAt < COMMANDS_TTL_MS) return;
+    this.commandsCwd = cwd;
+    this.commandsAt = Date.now();
+    try {
+      const list = await invoke<SlashCommand[]>("chat_slash_commands", { cwd: cwd ?? null });
+      this.customCommands = new Map(list.map((c) => [c.name, c]));
+    } catch (e) {
+      console.error("chat_slash_commands failed:", e);
+    }
+  }
+
+  private async updateCommandMenu() {
+    const m = /^\/(\S*)$/.exec(this.input.value);
+    if (!m) return this.hideCommandMenu();
+    await this.loadCommands();
+    const m2 = /^\/(\S*)$/.exec(this.input.value);
+    if (!m2) return this.hideCommandMenu();
+    const q = m2[1].toLowerCase();
+    const custom = [...this.customCommands.values()]
+      .filter((c) => c.name.toLowerCase().includes(q))
+      .map((c) => ({ name: c.name, custom: c }));
+    const builtin = BUILTIN_COMMANDS.filter((n) => n.startsWith(q) && !this.customCommands.has(n)).map((name) => ({ name }));
+    // 前方一致を先に。カスタムを組み込みより上に出す
+    const starts = (n: string) => (n.toLowerCase().startsWith(q) ? 0 : 1);
+    custom.sort((a, b) => starts(a.name) - starts(b.name));
+    this.cmdItems = [...custom, ...builtin].slice(0, 10);
+    this.cmdIndex = 0;
+    this.renderCommandMenu();
+  }
+
+  private renderCommandMenu() {
+    this.cmdMenu.hidden = this.cmdItems.length === 0;
+    this.cmdMenu.replaceChildren(
+      ...this.cmdItems.map((item, i) => {
+        const row = document.createElement("div");
+        row.className = `chat-cmd-item${i === this.cmdIndex ? " is-active" : ""}`;
+        const name = document.createElement("span");
+        name.className = "chat-cmd-name";
+        name.textContent = `/${item.name}`;
+        // 説明文はコマンド作者の言語のままで表示言語に合わせられないため、名前と種類だけ出す
+        row.append(name, this.commandBadge(item.custom));
+        // blur より先に選ぶ
+        row.onmousedown = (e) => {
+          e.preventDefault();
+          this.pickCommand(i);
+        };
+        return row;
+      }),
+    );
+    this.cmdMenu.querySelector(".is-active")?.scrollIntoView({ block: "nearest" });
+  }
+
+  private commandBadge(custom: SlashCommand | undefined): HTMLSpanElement {
+    const badge = document.createElement("span");
+    badge.className = `chat-cmd-badge${custom ? " is-custom" : ""}`;
+    badge.textContent = !custom
+      ? t("chat.cmdBuiltin")
+      : custom.kind === "skill" ? t("chat.cmdSkill") : t("chat.cmdCustom");
+    if (custom) badge.title = custom.scope === "project" ? t("chat.cmdProject") : t("chat.cmdUser");
+    return badge;
+  }
+
+  private commandMenuKey(e: KeyboardEvent): boolean {
+    if (this.cmdMenu.hidden || !this.cmdItems.length) return false;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const n = this.cmdItems.length;
+      this.cmdIndex = (this.cmdIndex + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+      this.renderCommandMenu();
+    } else if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.altKey)) {
+      // 入力済みの名前と完全に一致していれば Enter はそのまま送信
+      if (e.key === "Enter" && this.input.value === `/${this.cmdItems[this.cmdIndex].name}`) {
+        this.hideCommandMenu();
+        return false;
+      }
+      this.pickCommand(this.cmdIndex);
+    } else if (e.key === "Escape") {
+      this.hideCommandMenu();
+    } else return false;
+    e.preventDefault();
+    e.stopPropagation();
+    return true;
+  }
+
+  private pickCommand(i: number) {
+    const item = this.cmdItems[i];
+    if (!item) return;
+    this.input.value = `/${item.name} `;
+    this.input.setSelectionRange(this.input.value.length, this.input.value.length);
+    this.hideCommandMenu();
+    this.autosize();
+    this.syncChrome();
+  }
+
+  private hideCommandMenu() {
+    this.cmdItems = [];
+    this.cmdMenu.hidden = true;
   }
 
   // ---- syncing with the terminal ----
@@ -295,6 +437,8 @@ export class ChatView {
   }
 
   private onShown() {
+    // 会話中のカスタムコマンドへ印を付けるため、一覧も読んでおく
+    void this.loadCommands().then(() => this.renderLog());
     requestAnimationFrame(() => this.scrollLog());
     this.onTerminalActivity();
   }
@@ -343,7 +487,7 @@ export class ChatView {
       }
       this.entries = r.entries;
       // 会話ファイルに現れた入力は仮表示から外す
-      const users = new Set(r.entries.filter((e) => e.role === "user").map((e) => e.text.trim()));
+      const users = new Set(r.entries.filter((e) => e.role === "user" || e.role === "command").map((e) => e.text.trim()));
       this.pending = this.pending.filter((p) => {
         if (!p.prompt || !users.has(p.prompt)) return true;
         if (p.images.length) {
@@ -372,7 +516,8 @@ export class ChatView {
       return this.renderEntry(sent ?? entry, sent?.images);
     });
     for (const p of this.pending) {
-      const row = this.renderEntry(p, p.images);
+      const shown = p.text.startsWith("/") && !p.images.length ? { ...p, role: "command" as const } : p;
+      const row = this.renderEntry(shown, p.images);
       row.classList.add("is-pending");
       rows.push(row);
     }
@@ -387,7 +532,15 @@ export class ChatView {
     const body = document.createElement("div");
     body.className = "chat-body";
     if (entry.role === "assistant") body.append(renderMarkdown(entry.text));
-    else if (entry.role === "tool") {
+    else if (entry.role === "command") {
+      const name = entry.text.split(/\s/, 1)[0].slice(1);
+      const line = document.createElement("span");
+      line.className = "chat-cmd-name";
+      line.textContent = entry.text;
+      const custom = this.customCommands.get(name);
+      body.append(line);
+      if (custom || BUILTIN_COMMANDS.includes(name)) body.append(" ", this.commandBadge(custom));
+    } else if (entry.role === "tool") {
       const name = document.createElement("span");
       name.className = "chat-tool-name";
       name.textContent = entry.tool ?? "tool";
