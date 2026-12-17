@@ -954,11 +954,28 @@ export const ja: Dict = {
   "chat.emptyHint": "ここに書いた内容はこのペインのターミナルへ入力されます（何も動いていなければ claude を起動します）。Enter で送信、Shift+Enter で改行。",
   "chat.newTitle": "新しい会話を始める（/clear）",
   "chat.startFailed": "ターミナルで claude を起動できませんでした。",
-  "chat.waiting": "ターミナルが承認や選択の応答を待っています。",
+  "chat.waiting": "ターミナルで内容を確認して、回答してください。",
   "chat.showTerminal": "ターミナルを表示",
   "chat.agentRunning": "ターミナルで {agent} が動作中",
   "chat.agentNone": "エージェント未起動（送信すると claude を起動）",
   "chat.placeholder": "ターミナルの claude に依頼…",
-  "chat.choose": "ターミナルが選択を求めています:",
-  "chat.choiceTimeout": "ターミナルの質問に答えられなかったため、送信しませんでした。",
+  "chat.choose": "操作を選んでください。",
+  "chat.choiceTimeout": "確認の待ち時間を過ぎたため、メッセージを送信しませんでした。",
 };
+
+// CLI の定型文だけを完全一致で訳す。許可の範囲や条件が異なる選択肢は原文のまま残す。
+export const jaTerminalChoices = new Map([
+  ["Quick safety check: Is this a project you trust?", "このフォルダを信頼して作業を始めますか？"],
+  ["Do you trust the files in this folder?", "このフォルダ内のファイルを信頼しますか？"],
+  ["Do you want to proceed?", "この操作を実行しますか？"],
+  ["Would you like to proceed?", "この操作を実行しますか？"],
+  ["Yes, I trust this folder", "信頼して続ける"],
+  ["Yes, proceed", "続ける"],
+  ["Yes, and don't ask again for this command", "許可して、このコマンドは今後確認しない"],
+  ["Yes, and allow all edits during this session", "このセッションではすべての編集を許可する"],
+  ["No, and tell Claude what to do differently", "許可せず、別の方法を指示する"],
+  ["No, and tell Claude what to do differently (esc)", "許可せず、別の方法を指示する（Esc）"],
+  ["No, exit", "終了する"],
+  ["Yes", "はい"],
+  ["No", "いいえ"],
+]);

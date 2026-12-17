@@ -261,7 +261,8 @@
   padding: 0;
   cursor: pointer;
 }
-.mic-button:hover { color: var(--text); border-color: var(--dim); }
+.mic-button:disabled { opacity: 0.45; cursor: default; }
+.mic-button:enabled:hover { color: var(--text); border-color: var(--dim); }
 .chat-mic {
   position: absolute;
   inset-inline-end: 44px;
@@ -285,10 +286,32 @@
 .chat-status[hidden] { display: none; }
 .chat-msg.is-pending .chat-body { opacity: 0.6; }
 .chat-agent { color: var(--dim); }
-.chat-status.is-choice { border-color: var(--accent); color: var(--text); }
-.chat-choice-question { white-space: pre-wrap; margin-bottom: 6px; }
+.chat-status.is-choice {
+  border-color: var(--accent);
+  color: var(--text);
+  font-family: system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 10px 12px;
+  max-height: 55%;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.chat-choice-question { font-weight: 600; margin-bottom: 8px; }
+.chat-choice-detail {
+  white-space: pre-wrap;
+  font: 12px/1.5 ui-monospace, monospace;
+  background: var(--chrome);
+  padding: 6px 8px;
+  border-radius: 6px;
+  margin-bottom: 8px;
+  direction: ltr;
+}
 .chat-choice-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .chat-choice {
+  max-width: 100%;
+  text-align: start;
+  overflow-wrap: anywhere;
   font: inherit;
   color: var(--text);
   background: var(--chrome);
@@ -299,3 +322,29 @@
 }
 .chat-choice.is-selected { border-color: var(--accent); }
 .chat-choice:hover { border-color: var(--dim); }
+
+.chat-images { display: flex; gap: 8px; overflow-x: auto; padding: 10px 12px 0; }
+.chat-images:empty { display: none; }
+.chat-image { flex: none; position: relative; }
+.chat-image img, .chat-user img {
+  display: block;
+  width: 80px;
+  height: 64px;
+  border-radius: 6px;
+  background: var(--pane-bg);
+  object-fit: contain;
+}
+.chat-user img { width: min(200px, 100%); height: 120px; margin-bottom: 4px; }
+.chat-image button {
+  position: absolute;
+  top: 2px;
+  inset-inline-end: 2px;
+  background: var(--chrome);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  cursor: pointer;
+}

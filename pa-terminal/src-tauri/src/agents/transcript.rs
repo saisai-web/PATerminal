@@ -1,17 +1,19 @@
 //! Chat view sync: read a claude conversation file (`~/.claude/projects/*/<id>.jsonl`)
 //! as chat entries, so turns typed in the terminal's claude also appear in the chat.
 //!
-//! Called only when the chat becomes visible, after a chat turn, and when a pane's
-//! output goes idle: no polling. `known_size` lets the caller skip unchanged files.
+//! Visible, busy panes refresh regularly. `known_size` skips unchanged files and
+//! only the latest messages are read and sent across IPC.
 //! The file format is claude's private implementation: lines that do not match are skipped.
 
 use serde::Serialize;
-use std::io::{BufRead, BufReader};
+use std::io::{Read, Seek, SeekFrom};
 
 use super::prompts::{claude_file, claude_prompt};
 use super::{home_dir, valid_session_id};
 
 const MAX_ENTRIES: usize = 400;
+const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_CONTENT_BYTES: usize = 256 * 1024;
 const MAX_TEXT_CHARS: usize = 8000;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -42,8 +44,13 @@ fn clip(s: &str) -> String {
 fn tool_summary(input: &serde_json::Value) -> String {
     for key in ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt"] {
         if let Some(s) = input.get(key).and_then(|v| v.as_str()) {
-            let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-            return one.chars().take(200).collect();
+            return s
+                .split_whitespace()
+                .flat_map(|word| word.chars().chain(std::iter::once(' ')))
+                .take(200)
+                .collect::<String>()
+                .trim_end()
+                .to_string();
         }
     }
     String::new()
@@ -73,7 +80,14 @@ pub(crate) fn entries_from_line(value: &serde_json::Value) -> Vec<TranscriptEntr
                     Some("tool_use") => Some(TranscriptEntry {
                         role: "tool",
                         text: tool_summary(b.get("input").unwrap_or(&serde_json::Value::Null)),
-                        tool: Some(b.get("name").and_then(|n| n.as_str()).unwrap_or("tool").to_string()),
+                        tool: Some(
+                            b.get("name")
+                                .and_then(|n| n.as_str())
+                                .unwrap_or("tool")
+                                .chars()
+                                .take(200)
+                                .collect(),
+                        ),
                     }),
                     _ => None,
                 })
@@ -83,8 +97,39 @@ pub(crate) fn entries_from_line(value: &serde_json::Value) -> Vec<TranscriptEntr
     }
 }
 
+fn recent_entries(mut file: impl Read + Seek, size: u64) -> std::io::Result<Vec<TranscriptEntry>> {
+    let start = size.saturating_sub(MAX_READ_BYTES);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(size - start).read_to_end(&mut bytes)?;
+
+    // Read backwards so that a large tool result or a long conversation cannot
+    // force parsing the entire history. A partial JSONL line is harmless.
+    let mut entries = Vec::new();
+    let mut remaining = MAX_CONTENT_BYTES;
+    'lines: for line in bytes.rsplit(|&b| b == b'\n') {
+        let Ok(value) = serde_json::from_slice(line) else { continue };
+        for entry in entries_from_line(&value).into_iter().rev() {
+            let len = entry.text.len() + entry.tool.as_ref().map_or(0, String::len);
+            if len > remaining {
+                break 'lines;
+            }
+            remaining -= len;
+            entries.push(entry);
+            if entries.len() == MAX_ENTRIES {
+                break 'lines;
+            }
+        }
+    }
+    entries.reverse();
+    Ok(entries)
+}
+
 #[tauri::command]
-pub(crate) async fn chat_transcript(session_id: String, known_size: Option<u64>) -> Result<Transcript, String> {
+pub(crate) async fn chat_transcript(
+    session_id: String,
+    known_size: Option<u64>,
+) -> Result<Transcript, String> {
     tokio::task::spawn_blocking(move || {
         let empty = |found, unchanged, size| Transcript { found, unchanged, size, entries: vec![] };
         if !valid_session_id(&session_id) {
@@ -99,14 +144,7 @@ pub(crate) async fn chat_transcript(session_id: String, known_size: Option<u64>)
             return empty(true, true, size);
         }
         let Ok(file) = std::fs::File::open(&path) else { return empty(false, false, 0) };
-        let mut entries = Vec::new();
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
-            entries.extend(entries_from_line(&value));
-        }
-        if entries.len() > MAX_ENTRIES {
-            entries.drain(..entries.len() - MAX_ENTRIES);
-        }
+        let Ok(entries) = recent_entries(file, size) else { return empty(false, false, 0) };
         Transcript { found: true, unchanged: false, size, entries }
     })
     .await
@@ -116,6 +154,27 @@ pub(crate) async fn chat_transcript(session_id: String, known_size: Option<u64>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_latest_complete_messages_in_order_within_budget() {
+        let mut log = String::new();
+        for i in 0..=MAX_ENTRIES {
+            log.push_str(&format!(r#"{{"type":"user","message":{{"content":"{i}"}}}}"#));
+            log.push('\n');
+        }
+        log.push_str(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}"#);
+        log.push_str("\n{\"type\":");
+        let read = |s: &str| recent_entries(std::io::Cursor::new(s), s.len() as u64).unwrap();
+        let entries = read(&log);
+        assert_eq!(entries.len(), MAX_ENTRIES);
+        assert_eq!(entries[0].text, "3");
+        assert_eq!(entries[MAX_ENTRIES - 2].text, "a");
+        assert_eq!(entries[MAX_ENTRIES - 1].text, "b");
+        let row = serde_json::json!({ "type": "user", "message": { "content": "あ".repeat(1000) } });
+        let large = read(&format!("{row}\n").repeat(100));
+        assert_eq!(large.len(), MAX_CONTENT_BYTES / 3000);
+        assert_eq!(large.last().unwrap().text, "あ".repeat(1000));
+    }
 
     #[test]
     fn reads_user_assistant_and_tools() {

@@ -95,6 +95,7 @@ function scheduleOutputBusy(pane: Pane): void {
     }
     pane.busy = true;
     pane.waiting = false;
+    pane.onTerminalActivity();
     updateWsActivity(pane.ws);
   }, outputBusyMs());
   outputBusyTimers.set(pane.id, timer);
@@ -212,7 +213,6 @@ void listen<{ id: string; busy: boolean; busyMs: number; waiting: boolean }>("pt
   // 通知の予約はいずれも触らない（開いただけのセッションから通知が量産されていた）。
   // 出力中に鳴った BEL は完了の合図なので、短いターンでも遷移に数える。
   const completed = pane.busy || pane.bellPending;
-  pane.onTerminalActivity(); // チャット表示中なら、ターミナルでやりとりした会話を取り込む
   pane.busy = false;
   pane.activityReady = true;
   pane.bellPending = false;
@@ -221,6 +221,7 @@ void listen<{ id: string; busy: boolean; busyMs: number; waiting: boolean }>("pt
   // BEL は完了時にも鳴るので、状態分類には使わない。
   const waiting = e.payload.waiting && pane.activityEngaged;
   pane.waiting = waiting;
+  pane.onTerminalActivity();
   pane.ws.activity = "done";
   if (completed && shouldAlert(pane.ws)) {
     // 実際の活動が静止した = 完了 / 入力待ち。見ていないセッションなら即座に通知する。

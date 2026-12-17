@@ -18,6 +18,9 @@ pub(crate) struct GitFile {
     pub(crate) adds: i64,
     pub(crate) dels: i64,
     pub(crate) status: String,
+    // Staged additions are also "A", but already appear in git diff HEAD.
+    #[serde(skip)]
+    pub(crate) untracked: bool,
 }
 
 #[derive(Serialize)]
@@ -108,6 +111,7 @@ pub(crate) async fn git_changes(cwd: String) -> Result<GitChanges, String> {
                     adds: a.parse().unwrap_or(0), // バイナリは "-" → 0
                     dels: d.parse().unwrap_or(0),
                     status,
+                    untracked: false,
                 });
             }
         }
@@ -118,12 +122,13 @@ pub(crate) async fn git_changes(cwd: String) -> Result<GitChanges, String> {
         "-C",
         &cwd,
         "ls-files",
+        "-z",
         "--others",
         "--exclude-standard",
         "--full-name",
     ]) {
         if o.status.success() {
-            for p in String::from_utf8_lossy(&o.stdout).lines() {
+            for p in String::from_utf8_lossy(&o.stdout).split_terminator('\0') {
                 if files.len() >= GIT_MAX_FILES {
                     break;
                 }
@@ -139,6 +144,7 @@ pub(crate) async fn git_changes(cwd: String) -> Result<GitChanges, String> {
                     adds,
                     dels: 0,
                     status: "A".into(),
+                    untracked: true,
                 });
             }
         }

@@ -41,7 +41,7 @@ export type PaneSpec = {
   resumeRun?: string;
   /** 実行中に検知した AI エージェント。復元時の自動再開に使う（検知は features/agents） */
   agent?: PaneAgentInfo;
-  /** チャットモード（features/chat）。TUI と並ぶ会話型 UI の表示状態と履歴 */
+  /** チャットモード（features/chat）。TUI と並ぶ会話型 UI の表示状態と会話 ID */
   chat?: PaneChatState;
 };
 
@@ -58,7 +58,6 @@ export type PaneChatState = {
   mode: PaneViewMode;
   /** claude の会話 ID。TUI の claude --resume と共有できる */
   sessionId?: string;
-  entries?: ChatEntry[];
 };
 
 export type Rect = { x: number; y: number; w: number; h: number };

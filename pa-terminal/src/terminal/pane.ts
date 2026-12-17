@@ -33,7 +33,7 @@ import { closePane } from "./tree";
 import { ChatView } from "../features/chat/chat-view";
 import { DiffView } from "../features/chat/diff-view";
 import { micButton } from "../features/chat/dictation";
-import { updateAgentWatch } from "../features/agents/watch";
+import { liveAgentKind, resetClaudeSession, updateAgentWatch } from "../features/agents/watch";
 import { readChoicePrompt } from "../features/chat/terminal-prompt";
 import { updateWsGit } from "../features/sidebar/ws-git";
 import { markWorkspaceInput } from "../features/sidebar/recent-input";
@@ -165,6 +165,9 @@ export class Pane {
   /** spec.run / resumeRun を PTY へ送信済みか。ペアの起動待ちで、先行するシェル初期化の
       静止とエージェント起動後の静止を区別するためのランタイム状態。 */
   startupRunSent = false;
+  private startupPending?: Promise<void>;
+  /** 復旧した別シェルには保留したチャットを送らない。 */
+  private ptyGeneration = 0;
   /** ターミナル操作または実際の agent 作業が始まったか。単なる起動出力を実行中にしない */
   activityEngaged: boolean;
   /** 出力の途中で鳴った BEL。静止するまで通知を保留し、入力待ちか完了かを見てから出す */
@@ -255,7 +258,7 @@ export class Pane {
     this.diff = new DiffView({ id: this.id, cwd: () => this.cwd ?? this.spec.cwd });
     this.chat = new ChatView(
       {
-        id: this.id,
+        visible: () => !this.destroyed && !this.ws.layer.hidden,
         tuiSessionId: () => (this.spec.agent?.kind === "claude" ? this.spec.agent.sessionId : undefined),
         agentKind: () => this.spec.agent?.kind,
         busy: () => this.busy,
@@ -263,7 +266,9 @@ export class Pane {
         // ChatView の構築時点では term はまだ無い
         choicePrompt: () => ((this.term as Terminal | undefined) ? readChoicePrompt(this.term) : null),
         submit: (text) => this.submitFromChat(text),
+        liveAgent: () => liveAgentKind(this),
         sendRaw: (data) => this.write(data),
+        resetSession: () => resetClaudeSession(this),
         onModeChange: () => this.applyViewMode(),
         save: () => scheduleSave(),
       },
@@ -288,7 +293,7 @@ export class Pane {
     body.addEventListener("pointerdown", () => (this.chat.lastTouched = false), true);
     this.el.append(bar, body, this.chat.el, this.diff.el);
     this.el.classList.add(`view-${this.chat.mode}`);
-    if (this.chat.mode === "diff") void this.diff.refresh();
+    this.mic.disabled = this.chat.mode === "diff";
     // 最下部のフォルダ表示（cwd 未確定なら最初の OSC 7 で出る）
     syncPathBar(this);
 
@@ -547,11 +552,12 @@ export class Pane {
       // プロンプトが出る前に流すと食われるので少し待つ
       // claude / codex を立ち上げるだけでは作業中にしない。実際の依頼はユーザーの打鍵か
       // ペアモードの writeAndWait で activity を開始する。
-      setTimeout(() => {
-        if (this.destroyed) return;
+      const generation = this.ptyGeneration;
+      this.startupPending = new Promise<void>((resolve) => window.setTimeout(resolve, 400)).then(async () => {
+        if (this.destroyed || generation !== this.ptyGeneration) return;
         this.startupRunSent = true;
-        this.write(`${withTerminalScrollback(cmd)}\r`, false);
-      }, 400);
+        await this.writeAndWait(`${withTerminalScrollback(cmd)}\r`, false);
+      }).finally(() => { this.startupPending = undefined; });
     }
   }
 
@@ -632,6 +638,7 @@ export class Pane {
   recoverFromExit() {
     if (this.destroyed || this.recovering) return;
     this.recovering = true;
+    this.ptyGeneration++;
     this.alive = false;
     this.activityEngaged = false;
     this.activityReady = false;
@@ -676,6 +683,7 @@ export class Pane {
     // 最初の通知 = 起動ディレクトリ。以降の cd では動かさない
     if (this.initialCwd === undefined) this.initialCwd = path;
     this.cwd = path;
+    if (!this.ws.layer.hidden && this.chat.mode === "diff") void this.diff.refresh();
     syncPathBar(this);
     scheduleSave();
     renderSidebar();
@@ -858,6 +866,7 @@ export class Pane {
    * onScroll 経由で xterm 自身の再同期を次フレームに予約する。
    */
   private syncViewport() {
+    if (this.chat.mode === "chat" || this.chat.mode === "diff") return;
     if (this.destroyed || this.ws.layer.hidden || !this.el.isConnected || this.el.clientHeight <= 0) {
       return; // 非表示 / 0px で測ると、直したい壊れ方をこちらで作ってしまう
     }
@@ -952,9 +961,10 @@ export class Pane {
   private applyViewMode() {
     const mode = this.chat.mode;
     for (const m of ["tui", "chat", "split", "diff"]) this.el.classList.toggle(`view-${m}`, m === mode);
+    this.mic.disabled = mode === "diff";
     if (mode === "diff") void this.diff.refresh();
     requestAnimationFrame(() => {
-      if (this.destroyed) return;
+      if (this.destroyed || this.chat.mode !== mode || this.ws.layer.hidden) return;
       if (mode === "tui" || mode === "split") {
         this.refit();
         this.scrollToBottom();
@@ -963,7 +973,16 @@ export class Pane {
     });
   }
 
-  /** エージェント起動を検知したとき: git 外フォルダーなら変更前の内容を記録する */
+  dropChatPaths(paths: string[]) {
+    this.chat.lastTouched = true;
+    this.chat.images.addPaths(paths);
+  }
+
+  onWorkspaceShown() {
+    if (this.chat.mode === "diff") void this.diff.refresh();
+    else this.chat.onTerminalActivity();
+  }
+
   /** PTY 出力の開始 / 静止（activity.ts の pty:act）。ターミナルの会話をチャットへ取り込む */
   onTerminalActivity() {
     this.chat.onTerminalActivity();
@@ -977,36 +996,68 @@ export class Pane {
    */
   private async submitFromChat(text: string) {
     const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
-    void this.diff.markBaseline();
-    if (!this.spec.agent?.kind) {
-      // 会話 ID が分かっていれば、その会話を再開して続ける（再起動後や claude 終了後）
+    const generation = this.ptyGeneration;
+    const cwd = this.cwd ?? this.spec.cwd;
+    const expected = this.spec.agent?.kind;
+    const checkPane = () => {
+      if (!this.alive || this.ptyGeneration !== generation || this.ws.layer.hidden ||
+          (cwd && (this.cwd ?? this.spec.cwd) !== cwd)) throw new Error(t("move.changed"));
+    };
+    await this.writeChain;
+    checkPane();
+    await this.diff.markBaseline();
+    // 復元時に予約済みの --resume が本文と Enter の間に割り込まないようにする。
+    const starting = this.startupPending;
+    await starting;
+    checkPane();
+    const current = await liveAgentKind(this);
+    // PTY 出力は xterm の非同期キューで解析される。届いた選択肢を読み飛ばさない。
+    await new Promise<void>((resolve) => this.term.write("", resolve));
+    checkPane();
+    if ((starting && !current) || (expected && current !== expected)) throw new Error(t("move.changed"));
+    const target = current ?? "claude";
+    if (!current) {
+      // 未検知でも画面に選択肢があれば、起動コマンドの Enter も送らない。
+      if (readChoicePrompt(this.term)) throw new Error(t("chat.waiting"));
       const id = this.chat.sessionId;
       const cmd = id && isValidSessionId(id) ? resumeCommandFor({ kind: "claude", sessionId: id }) : null;
       this.write(`${cmd ?? "claude"}\r`);
       const deadline = Date.now() + 20000;
       while (!this.spec.agent?.kind) {
-        if (this.destroyed || Date.now() > deadline) throw new Error(t("chat.startFailed"));
+        checkPane();
+        if (Date.now() > deadline) throw new Error(t("chat.startFailed"));
         await sleep(700);
         updateAgentWatch();
       }
       await sleep(1500);
     }
-    // フォルダーの信頼確認やツール承認の選択肢が出ている間は送らない（選択肢へ
-    // 打ち込まれてしまう）。チャット側がその選択肢をボタンで出して答えさせる。
+    // 信頼確認で「終了」を選ぶと、メニューが消えた先は通常のシェルになる。
+    // 承認待ちや貼り付けの後は、本文と Enter を送る直前にそれぞれ再確認する。
+    const checkTarget = async () => {
+      checkPane();
+      if ((await liveAgentKind(this)) !== target) throw new Error(t("move.changed"));
+      checkPane();
+      if (readChoicePrompt(this.term)) throw new Error(t("chat.waiting"));
+    };
+    let needsRecheck = !current;
     const choiceDeadline = Date.now() + 10 * 60_000;
     while (readChoicePrompt(this.term)) {
-      if (this.destroyed || Date.now() > choiceDeadline) throw new Error(t("chat.choiceTimeout"));
-      this.chat.onTerminalActivity();
+      needsRecheck = true;
+      checkPane();
+      if (Date.now() > choiceDeadline) throw new Error(t("chat.choiceTimeout"));
+      this.chat.refreshStatus();
       await sleep(500);
     }
-    if (this.destroyed) return;
+    if (needsRecheck) await checkTarget();
     const normalized = text.replace(/\r?\n/g, "\r");
     const bracketed = this.bracketedPaste ?? this.term.modes.bracketedPasteMode;
     await this.writeAndWait(bracketed ? `\x1b[200~${normalized}\x1b[201~` : normalized);
     await sleep(250);
-    if (!this.destroyed) this.write("\r");
+    await checkTarget();
+    this.write("\r");
   }
 
+  /** エージェント起動時に git 外のフォルダーの変更前の内容を記録する。 */
   markChangeBaseline() {
     void this.diff.markBaseline();
   }

@@ -10,6 +10,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "../../i18n";
 
+// Serialize folder walks across panes, including resets and close during a pending capture.
+let diffQueue = Promise.resolve();
+function enqueueDiff(task: () => Promise<void>): Promise<void> {
+  diffQueue = diffQueue.then(task).catch((e) => console.error("diff failed:", e));
+  return diffQueue;
+}
+
 type ChangeDiff = { mode: "git" | "snapshot" | "none"; root?: string; patch: string; truncated: boolean };
 
 type FilePatch = {
@@ -33,7 +40,10 @@ export class DiffView {
   private readonly summaryEl: HTMLSpanElement;
   private readonly listEl: HTMLDivElement;
   private readonly resetBtn: HTMLButtonElement;
-  private loading = false;
+  private revision = 0;
+  private closed = false;
+  private baselineCwd?: string;
+  private baselineReady = Promise.resolve();
   private readonly collapsed = new Set<string>();
 
   constructor(host: DiffHost) {
@@ -62,29 +72,42 @@ export class DiffView {
   /** git 外のフォルダーで、AI が触る前の内容を記録する（記録済みなら何もしない） */
   async markBaseline(force = false) {
     const cwd = this.host.cwd();
-    if (!cwd) return;
-    await invoke("change_baseline", { key: this.host.id, cwd, force }).catch((e) =>
-      console.error("change_baseline failed:", e),
-    );
+    if (this.closed || !cwd) return;
+    if (!force && this.baselineCwd === cwd) return this.baselineReady;
+    this.baselineCwd = cwd;
+    this.baselineReady = enqueueDiff(async () => {
+      if (this.closed) return;
+      try {
+        await invoke("change_baseline", { key: this.host.id, cwd, force });
+      } catch (e) {
+        this.baselineCwd = undefined;
+        throw e;
+      }
+    });
+    return this.baselineReady;
   }
 
   async refresh() {
-    if (this.loading) return;
-    this.loading = true;
+    if (this.closed) return;
+    const revision = ++this.revision;
+    const cwd = this.host.cwd() ?? "";
     this.summaryEl.textContent = t("diff.loading");
-    try {
-      const d = await invoke<ChangeDiff>("change_diff", { key: this.host.id, cwd: this.host.cwd() ?? "" });
-      this.render(d);
-    } catch (e) {
-      this.summaryEl.textContent = String(e);
-      this.listEl.replaceChildren();
-    } finally {
-      this.loading = false;
-    }
+    this.listEl.replaceChildren();
+    await enqueueDiff(async () => {
+      if (revision !== this.revision) return;
+      try {
+        const d = await invoke<ChangeDiff>("change_diff", { key: this.host.id, cwd });
+        if (revision === this.revision) this.render(d);
+      } catch (e) {
+        if (revision === this.revision) this.summaryEl.textContent = String(e);
+      }
+    });
   }
 
   forget() {
-    void invoke("change_forget", { key: this.host.id }).catch(() => {});
+    this.closed = true;
+    this.revision++;
+    if (this.baselineCwd) void enqueueDiff(() => invoke("change_forget", { key: this.host.id }));
   }
 
   private render(d: ChangeDiff) {
@@ -98,11 +121,14 @@ export class DiffView {
       this.listEl.replaceChildren(start);
       return;
     }
-    const files = parsePatch(d.patch);
+    // A small patch of mostly blank lines can still create hundreds of thousands of DOM nodes.
+    const lines = d.patch.split("\n", 10001);
+    const clipped = lines.length > 10000;
+    const files = parsePatch(clipped ? lines.slice(0, 10000).join("\n") : d.patch);
     const adds = files.reduce((n, f) => n + f.adds, 0);
     const dels = files.reduce((n, f) => n + f.dels, 0);
     const source = d.mode === "git" ? t("diff.sourceGit") : t("diff.sourceSnapshot");
-    this.summaryEl.textContent = `${source} · ${t("diff.fileCount", { n: String(files.length) })}  +${adds} −${dels}${d.truncated ? ` · ${t("diff.truncated")}` : ""}`;
+    this.summaryEl.textContent = `${source} · ${t("diff.fileCount", { n: String(files.length) })}  +${adds} −${dels}${d.truncated || clipped ? ` · ${t("diff.truncated")}` : ""}`;
     if (!files.length) {
       const empty = document.createElement("div");
       empty.className = "diff-empty";
@@ -136,7 +162,7 @@ export class DiffView {
       counts.append(a, r);
     }
     head.append(status, name, counts);
-    if (root && f.status !== "D") {
+    if (root && f.status !== "D" && !f.path.split(/[\\/]/).includes("..")) {
       const open = document.createElement("button");
       open.className = "chat-link";
       open.textContent = t("diff.open");

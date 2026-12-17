@@ -71,6 +71,38 @@ await page.waitForFunction(() => document.querySelector(".chat-log")?.textConten
 check("chat shows the terminal conversation", (await page.textContent(".chat-log")).includes("answer from terminal"));
 check("transcript read for the TUI session", (await page.evaluate(() => window.__chatTranscriptCalls)).includes(TUI_ID));
 
+// 貼り付け直後にエージェントが終了しても、シェルへ Enter を送らない。
+await page.fill(".chat-input", "interrupted");
+await page.keyboard.press("Enter");
+await page.waitForFunction(() => window.__ptyWrites.some((w) => w.data.includes("interrupted")));
+await page.evaluate(() => { window.__mockPtyAgentAll = null; });
+await page.waitForSelector(".chat-error", { timeout: 3000 });
+check("agent exit between paste and Enter cancels Enter", await page.evaluate(() =>
+  window.__ptyWrites.at(-1).data.includes("interrupted")));
+await page.fill(".chat-input", "stale agent");
+await page.keyboard.press("Enter");
+await page.waitForFunction(() => document.querySelectorAll(".chat-error").length === 2);
+check("stale agent detection never sends chat text to the shell", await page.evaluate(() =>
+  !window.__ptyWrites.some((w) => w.data.includes("stale agent"))));
+await page.evaluate(() => {
+  window.__mockPtyAgentAll = "claude";
+  const id = document.querySelector(".pane").dataset.paneId;
+  window.__emit("pty:act", { id, busy: false, busyMs: 2200, waiting: true });
+});
+check("idle updates the waiting notice immediately", await page.isVisible(".chat-status"));
+await page.evaluate(() => {
+  const id = document.querySelector(".pane").dataset.paneId;
+  window.__emit("pty:act", { id, busy: false, busyMs: 2200, waiting: false });
+});
+await page.waitForTimeout(1700);
+const idleCalls = await page.evaluate(() => window.__chatTranscriptCalls.length);
+await page.waitForTimeout(1700);
+check("unmatched prompts do not poll forever", await page.evaluate(() => window.__chatTranscriptCalls.length) === idleCalls);
+check("session save retains the ID without copying transcript text", await page.evaluate((id) => {
+  const chat = JSON.parse(window.__savedSession).workspaces[0].root.chat;
+  return chat.sessionId === id && !("entries" in chat);
+}, TUI_ID));
+
 // マイク: チャット欄にフォーカスして OS の音声入力を開始
 await page.click(".chat-mic");
 check("chat mic starts dictation in the composer", await page.evaluate(() =>
@@ -86,6 +118,7 @@ check("terminal button is labelled Terminal", (await page.textContent('.pane-mod
 // diff: git 外（記録なし）→ 記録ボタン、変更あり → +/- とバイナリの「開く」
 await page.click('.pane-mode-switch button[data-mode="diff"]');
 await page.waitForSelector(".diff-start");
+check("dictation is disabled with both inputs hidden", await page.isDisabled(".pane-mic"));
 check("diff without baseline offers recording", await display(".pane-body") === "none" && await page.isVisible(".diff-start"));
 await page.evaluate(() => {
   window.__mockChangeDiff = {
@@ -106,7 +139,109 @@ check("diff shows added and removed lines", await page.locator(".diff-add").coun
 check("binary file shows a note, no lines", await page.locator(".diff-binary").count() === 1);
 check("new file marked A", (await page.locator(".diff-status-A").count()) === 1);
 
+// /clear 後に、既存のエージェント検知スイープが古い会話を再表示しない。
+await page.evaluate(() => { window.__mockAgentSessionId = null; });
+await page.click('.pane-mode-switch button[data-mode="chat"]');
+await page.click(".chat-options .chat-link");
+await page.waitForFunction(() => window.__ptyWrites.some((w) => w.data === "/clear\r"));
+await page.evaluate(() => {
+  const id = document.querySelector(".pane").dataset.paneId;
+  window.__emit("pty:act", { id, busy: false, busyMs: 2200, waiting: false });
+});
+await page.waitForFunction(() => {
+  const leaf = JSON.parse(window.__savedSession).workspaces[0].root;
+  return !leaf.agent.sessionId && !leaf.chat.sessionId;
+});
+check("new chat clears the pinned conversation", await page.locator(".chat-user").count() === 0);
 await page.close();
+
+// 画像の貼り付け・HTML5 ドロップ・ネイティブのパスドロップは送信まで下書き。
+const photos = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+await photos.addInitScript(() => { window.__mockPtyAgentAll = "claude"; });
+await photos.goto(BASE_URL);
+await photos.click('.pane-mode-switch button[data-mode="split"]');
+const attach = (kind) => photos.evaluate((kind) => {
+  const input = document.querySelector(".chat-input");
+  const data = new DataTransfer();
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+  data.items.add(new File([bytes], "test.png", { type: "image/png" }));
+  const options = { bubbles: true, cancelable: true };
+  const event = kind === "paste"
+    ? new ClipboardEvent("paste", { ...options, clipboardData: data })
+    : new DragEvent("drop", { ...options, dataTransfer: data });
+  return !input.dispatchEvent(event);
+}, kind);
+const previews = (n) => photos.waitForFunction((n) => {
+  const images = [...document.querySelectorAll(".chat-images img")];
+  return images.length === n && images.every((img) => img.naturalWidth > 0);
+}, n, { timeout: 4000 });
+await photos.fill(".chat-input", "見てください");
+check("image paste is handled by the composer", await attach("paste"));
+await previews(1);
+check("an image drop previews beside the pasted image", await attach("drop"));
+await previews(2);
+await photos.locator(".chat-image button").last().click();
+await previews(1);
+check("removing an image preserves text and leaves the clipboard image unsaved",
+  await photos.inputValue(".chat-input") === "見てください" && await photos.evaluate(() => !window.__storedImages));
+await photos.locator(".chat-input").evaluate((input) => {
+  const r = input.getBoundingClientRect();
+  window.__emit("filedrop:drop", { paths: ["/tmp/画像 1.png"], x: r.left + 10, y: r.top + 10 });
+});
+await previews(2);
+check("native image drop into split chat never writes to the terminal", await photos.evaluate(() =>
+  !window.__ptyWrites.length && document.activeElement?.classList.contains("chat-input")));
+await photos.keyboard.press("Enter");
+// 本文の貼り付けと Enter の間に、Claude が画像と依頼文を別の行に描画する。
+await photos.waitForFunction(() => window.__ptyWrites.length > 0);
+await photos.evaluate(() => window.__ptyPushAll(
+  '\x1b[2J\x1b[H✻ Churned for 6s · done 3:11\r\n───────────────\r\n' +
+  '❯ @/mock/chat-images/paste-1.png @"/tmp/画像 1.png"\r\n  見てください\r\n───────────────\r\n  ? for shortcuts'));
+await photos.waitForFunction(() => window.__ptyWrites.at(-1)?.data === "\r", null, { timeout: 4000 });
+check("wrapped image prompt is submitted without a choice or a retry draft", await photos.evaluate(() =>
+  !document.querySelector(".chat-choice, .chat-error") && !document.querySelector(".chat-input").value));
+check("send passes both image paths and the prompt once", await photos.evaluate(() =>
+  window.__storedImages === 1 && window.__ptyWrites.length === 2 &&
+  window.__ptyWrites[0].data === '@/mock/chat-images/paste-1.png @"/tmp/画像 1.png" 見てください'));
+check("sent images move from the composer to the user message", await photos.evaluate(() =>
+  !document.querySelector(".chat-images img") && document.querySelectorAll(".chat-user img").length === 2));
+await attach("paste");
+await previews(1);
+await photos.click(".chat-send");
+await photos.waitForFunction(() => window.__ptyWrites.length >= 4, null, { timeout: 4000 });
+check("an image alone can be sent while the terminal is busy", await photos.evaluate(() =>
+  window.__ptyWrites[2].data === "@/mock/chat-images/paste-2.png"));
+const showScreen = async (screen) => {
+  await photos.evaluate(async (text) => {
+    const { panes } = await import("/src/workspace/state.ts");
+    const pane = panes.values().next().value;
+    await new Promise((resolve) => pane.term.write("\x1b[2J\x1b[H" + text, resolve));
+    pane.onTerminalActivity();
+  }, screen);
+  return photos.locator(".chat-choice").allTextContents();
+};
+check("ordinary multiline text is not a menu",
+  !(await showScreen("❯ 長い文章の一行目\r\n  二行目\r\n  三行目")).length);
+check("unnumbered options require a menu hint and exclude it from the buttons",
+  (await showScreen("Choose a format\r\n ❯ Text\r\n   JSON\r\n   Enter to select · Esc to cancel")).join("|") === "Text|JSON");
+check("numbered approvals work without a footer and with the second option selected",
+  (await showScreen("Allow this edit?\r\n   1. Yes\r\n ❯ 2. No")).join("|") === "はい|いいえ");
+const command = 'cat "/tmp/' + "example-".repeat(25) + 'data.txt" | sort';
+const approval = await showScreen(
+  "前の回答の末尾です。\r\n✻ Churned for 6s · done 3:11\r\n" +
+  ` Bash command\r\n\r\n   ${command}\r\n\r\n Do you want to proceed?\r\n\r\n` +
+  " ❯ 1. Yes\r\n   2. Yes, and don't ask again for this command\r\n   3. No");
+check("approval keeps the entire wrapped command separate from the question and excludes earlier output",
+  await photos.textContent(".chat-choice-question") === "この操作を実行しますか？" &&
+  await photos.textContent(".chat-choice-detail") === command);
+check("approval preserves any extra permission scope in the label",
+  approval[1] === "許可して、このコマンドは今後確認しない" &&
+  await photos.locator(".chat-choice").nth(1).getAttribute("title") === "Yes, and don't ask again for this command");
+const unknown = "Yes, but only for the next two operations";
+check("unrecognized permission conditions stay verbatim",
+  (await showScreen(`Do you want to proceed?\r\n ❯ 1. ${unknown}\r\n   2. No`))[0] === unknown);
+await photos.close();
 
 // エージェント未起動のターミナル: チャット送信で claude を起動してから入力する
 const page2 = await browser.newPage({ viewport: { width: 1280, height: 820 } });
@@ -124,7 +259,7 @@ check("prompt is typed once claude runs", await page2.evaluate(() => (window.__p
 
 // 起動直後のフォルダー信頼確認: 送信は保留し、選択肢をチャットにボタンで出す
 const page3 = await browser.newPage({ viewport: { width: 1280, height: 820 } });
-await page3.addInitScript(() => { window.__mockPtyAgentAll = "claude"; });
+
 page3.on("pageerror", (e) => console.log("PAGEERROR:", e.message));
 await page3.goto(BASE_URL);
 await page3.waitForSelector(".pane-mode-switch");
@@ -134,11 +269,12 @@ await page3.fill(".chat-input", "after trust");
 await page3.keyboard.press("Enter");
 // claude の起動直後に信頼確認が出る（実機と同じ順序）
 await page3.waitForFunction(() => (window.__ptyWrites ?? []).some((w) => w.data === "claude\r"));
+await page3.evaluate(() => { window.__mockPtyAgentAll = "claude"; });
 await page3.evaluate(() => window.__ptyPushAll(
   "\r\n Do you trust the files in this folder?\r\n\r\n ❯ 1. Yes, proceed\r\n   2. No, exit\r\n\r\n Enter to confirm\r\n"));
 await page3.waitForSelector(".chat-choice", { timeout: 5000 }).catch(() => {});
 check("trust menu is shown as chat buttons", (await page3.locator(".chat-choice").count()) === 2);
-check("question text shown", (await page3.textContent(".chat-choice-question") ?? "").includes("trust the files"));
+check("localized question excludes startup output", await page3.textContent(".chat-choice-question") === "このフォルダ内のファイルを信頼しますか？");
 await page3.waitForTimeout(2500);
 check("message is held while the menu is open", !(await page3.evaluate(() => (window.__ptyWrites ?? []).some((w) => w.data.includes("after trust")))));
 await page3.locator(".chat-choice").first().click();
@@ -173,18 +309,58 @@ const page5 = await browser.newPage({ viewport: { width: 1280, height: 820 } });
 await page5.goto(BASE_URL);
 await page5.waitForSelector(".pane-mode-switch");
 await page5.click('.pane-mode-switch button[data-mode="chat"]');
+await page5.evaluate(() => { window.__mockPtyAgentAll = "claude"; });
 await page5.evaluate(() => window.__ptyPushAll(
   "\x1b[2J\x1b[H Accessing workspace:\r\n\r\n /Users/me\r\n\r\n Quick safety check: Is this a project you trust?\r\n\r\n ❯ No, exit\r\n   Yes, I trust this folder\r\n\r\n enter to confirm · esc to cancel\r\n"));
 await page5.fill(".chat-input", "x");
 await page5.keyboard.press("Enter");
 await page5.waitForSelector(".chat-choice", { timeout: 5000 }).catch(() => {});
 const labels5 = await page5.locator(".chat-choice").allTextContents();
-check("unnumbered trust menu is recognized", JSON.stringify(labels5) === JSON.stringify(["No, exit", "Yes, I trust this folder"]), JSON.stringify(labels5));
+check("unnumbered trust menu is recognized", JSON.stringify(labels5) === JSON.stringify(["終了する", "信頼して続ける"]), JSON.stringify(labels5));
+check("trust prompt shows the folder path separately",
+  await page5.textContent(".chat-choice-question") === "このフォルダを信頼して作業を始めますか？" &&
+  await page5.textContent(".chat-choice-detail") === "/Users/me");
 await page5.locator(".chat-choice").nth(1).click();
 await page5.waitForTimeout(100);
 check("choosing the second option sends Down + Enter", await page5.evaluate(() => (window.__ptyWrites ?? []).some((w) => w.data === "\x1b[B\r")));
 check("chat text was not typed into the menu", !(await page5.evaluate(() => (window.__ptyWrites ?? []).some((w) => w.data === "x"))));
+check("no startup command is sent into a live menu", await page5.evaluate(() =>
+  !window.__ptyWrites.some((w) => w.data.startsWith("claude"))));
+await page5.evaluate(() => {
+  window.__mockPtyAgentAll = null;
+  window.__ptyPushAll("\x1b[2J\x1b[Hmock$ ");
+});
+await page5.waitForSelector(".chat-error", { timeout: 5000 });
+check("exiting from the menu never submits the prompt to the shell", await page5.evaluate(() =>
+  !window.__ptyWrites.some((w) => w.data.includes("x") || w.data === "\r")));
+check("cancelled message is restored to the composer", await page5.inputValue(".chat-input") === "x");
 await page5.close();
 await page2.close();
+
+// 非表示の復元ペインは、初めて表示された時点で会話を読み込む。
+const hidden = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+await hidden.addInitScript(() => {
+  window.__mockSessionLoad = JSON.stringify({
+    version: 5, activeId: "a", workspaces: [
+      { id: "a", name: "Alpha", shellKind: "default", broadcast: false, root: { kind: "leaf" } },
+      { id: "b", name: "Bravo", shellKind: "default", broadcast: false,
+        root: { kind: "leaf", chat: { mode: "chat", sessionId: "1234abcd" } } },
+    ],
+  });
+  window.__mockChatTranscript = { found: true, unchanged: false, size: 1, entries: [
+    { role: "assistant", text: "restored conversation" },
+  ] };
+});
+await hidden.goto(BASE_URL);
+await hidden.waitForSelector(".workspace-layer[hidden] .pane.view-chat", { state: "attached" });
+await hidden.evaluate(() => {
+  const id = document.querySelector(".workspace-layer[hidden] .pane").dataset.paneId;
+  window.__emit("pty:act", { id, busy: false, busyMs: 400, waiting: false });
+});
+check("hidden chat skips transcript reads on restore and idle", await hidden.evaluate(() => !window.__chatTranscriptCalls?.length));
+await hidden.locator(".ws-item", { hasText: "Bravo" }).click();
+await hidden.waitForSelector(".chat-assistant");
+check("showing a restored chat loads its conversation", await hidden.textContent(".chat-assistant") === "restored conversation");
+await hidden.close();
 
 }

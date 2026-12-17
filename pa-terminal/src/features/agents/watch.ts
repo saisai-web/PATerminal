@@ -74,14 +74,29 @@ export function updateAgentWatch(): void {
   void sweep();
 }
 
-/** Refresh on explicit directory changes, including agents started between sweeps.
- * Never fall back to stale spec.agent when detection fails. */
-export async function agentForDirectoryChange(pane: Pane): Promise<PaneAgentInfo | null> {
+/** 保存された spec.agent は復元用。ユーザー操作で PTY へ入力する前は実プロセスを確認する。 */
+export async function liveAgentKind(pane: Pane): Promise<string | null> {
   const result = await invoke<Record<string, string | null>>("pty_agents", { ids: [pane.id] });
   if (!pane.alive || panes.get(pane.id) !== pane) throw new Error(t("move.closed"));
   if (!(pane.id in result)) throw new Error(t("move.detectFailed"));
   const kind = result[pane.id];
   if (kind && !isKnownAgent(kind)) throw new Error(t("move.detectFailed"));
+  return kind;
+}
+
+/** /clear はプロセスを変えずに会話だけを変える。旧 ID の解決処理も無効化する。 */
+export function resetClaudeSession(pane: Pane): void {
+  const state = running.get(pane.id);
+  if (state?.kind === "claude") {
+    running.set(pane.id, { kind: state.kind, firstSeen: state.firstSeen, since: Date.now(), resolved: false });
+  }
+  pane.spec.agent = { kind: "claude" };
+}
+
+/** Refresh on explicit directory changes, including agents started between sweeps.
+ * Never fall back to stale spec.agent when detection fails. */
+export async function agentForDirectoryChange(pane: Pane): Promise<PaneAgentInfo | null> {
+  const kind = await liveAgentKind(pane);
   apply(pane, kind, Date.now());
   if (!kind) return null;
   await resolveSessionId(pane);
@@ -165,6 +180,7 @@ function apply(pane: Pane, kind: string | null, now: number): void {
     running.delete(pane.id);
     const info = pane.spec.agent;
     pane.spec.agent = undefined;
+    pane.onTerminalActivity();
     scheduleSave();
     if (info && now - state.firstSeen >= MIN_OBSERVED_MS) {
       showResumeBanner(pane, info);
@@ -179,6 +195,7 @@ function apply(pane: Pane, kind: string | null, now: number): void {
     // （自動入力された再開コマンドをユーザーが消した等）。次回の起動で
     // また再開コマンドを注入しないよう記録を消す
     pane.spec.agent = undefined;
+    pane.onTerminalActivity();
     scheduleSave();
   }
 }
@@ -226,6 +243,7 @@ async function resolveObservedSessionId(pane: Pane, state: WatchState): Promise<
       state.resolved = true;
       if (pane.spec.agent.sessionId !== id) {
         pane.spec.agent = { kind: state.kind, sessionId: id };
+        pane.onTerminalActivity();
         scheduleSave();
       }
       recordConversation(pane);

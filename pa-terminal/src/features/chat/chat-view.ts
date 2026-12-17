@@ -13,18 +13,22 @@
 // is skipped when the file size has not changed. No subprocesses are started here.
 
 import { invoke } from "@tauri-apps/api/core";
-import { t } from "../../i18n";
+import { getLang, t } from "../../i18n";
+import { jaTerminalChoices } from "../../i18n/ja";
 import type { ChatEntry, PaneChatState, PaneViewMode } from "../../workspace/types";
+import { ChatImages, imagePrompt, type ChatImage } from "./chat-images";
 import { renderMarkdown } from "./markdown";
 import { micButton } from "./dictation";
 import { choiceKeys, type ChoicePrompt } from "./terminal-prompt";
 
-const MAX_SAVED_ENTRIES = 200;
-const MAX_SAVED_TEXT = 4000;
+// 表示中の複数ペインで同時に大きな JSON を受け取らない。
+let transcriptQueue = Promise.resolve();
 const LIVE_SYNC_MS = 1500;
 
 export type ChatHost = {
-  readonly id: string;
+  visible(): boolean;
+  liveAgent(): Promise<string | null>;
+  resetSession(): void;
   /** TUI の claude が使っている会話 ID（未検知なら undefined） */
   tuiSessionId(): string | undefined;
   /** ターミナルで動いているエージェント（claude / codex / なし） */
@@ -42,6 +46,8 @@ export type ChatHost = {
   save(): void;
 };
 
+type PendingMessage = ChatEntry & { images: ChatImage[]; prompt: string };
+
 export class ChatView {
   readonly el: HTMLDivElement;
   private readonly host: ChatHost;
@@ -53,16 +59,21 @@ export class ChatView {
   private readonly agentEl: HTMLSpanElement;
   private readonly sessionEl: HTMLSpanElement;
   private readonly input: HTMLTextAreaElement;
+  readonly images: ChatImages;
   private readonly sendBtn: HTMLButtonElement;
   private readonly modeBtns = new Map<PaneViewMode, HTMLButtonElement>();
   /** split で最後に触ったのがチャット側か（Pane.focus の振り分けに使う） */
   lastTouched = false;
   /** 送ったがまだ会話ファイルに現れていない入力（先に吹き出しだけ出す） */
-  private pending: string[] = [];
+  private pending: PendingMessage[] = [];
+  // 会話ファイルへ反映された直後も、自分で添付した直近の画像はプレビューを維持する。
+  private readonly sentImages = new Map<string, PendingMessage>();
   private sending = false;
   private transcriptSize?: number;
   private transcriptId?: string;
   private syncing = false;
+  private resync = false;
+  private answering = false;
   private liveTimer = 0;
 
   constructor(host: ChatHost, saved: PaneChatState | undefined) {
@@ -72,7 +83,7 @@ export class ChatView {
       mode: mode === "chat" || mode === "split" || mode === "diff" ? mode : "tui",
       sessionId: saved?.sessionId,
     };
-    this.entries = Array.isArray(saved?.entries) ? saved!.entries.slice(-MAX_SAVED_ENTRIES) : [];
+    this.entries = [];
 
     this.el = document.createElement("div");
     this.el.className = "chat-view";
@@ -117,9 +128,20 @@ export class ChatView {
       if (this.stopMode()) this.host.sendRaw("\x1b"); // claude / codex の中断
       else void this.send();
     };
+    this.images = new ChatImages(this.input, () => this.syncChrome());
+    this.el.addEventListener("dragover", (e) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    });
+    this.el.addEventListener("drop", (e) => {
+      if (!e.dataTransfer || !this.images.addFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.lastTouched = true;
+      this.focus();
+    });
     const box = document.createElement("div");
     box.className = "chat-input-box";
-    box.append(this.input, micButton("chat-mic", () => this.focus()), this.sendBtn);
+    box.append(this.images.el, this.input, micButton("chat-mic", () => this.focus()), this.sendBtn);
 
     const opts = document.createElement("div");
     opts.className = "chat-options";
@@ -135,7 +157,6 @@ export class ChatView {
     this.el.append(this.logEl, this.statusEl, composer);
     this.renderLog();
     this.syncChrome();
-    if (this.visible()) window.setTimeout(() => this.onShown(), 0);
   }
 
   /** ペインバーへ置く Terminal / Chat / Terminal & Chat / diff の切り替え */
@@ -185,13 +206,9 @@ export class ChatView {
   }
 
   snapshot(): PaneChatState | undefined {
-    if (this.state.mode === "tui" && !this.entries.length) return undefined;
-    return {
-      ...this.state,
-      entries: this.entries.slice(-MAX_SAVED_ENTRIES).map((e) =>
-        e.text.length > MAX_SAVED_TEXT ? { ...e, text: `${e.text.slice(0, MAX_SAVED_TEXT)}…` } : e,
-      ),
-    };
+    // 本文は claude の会話ファイルから再構築する。session.json への二重保存を避ける。
+    if (this.state.mode === "tui" && !this.state.sessionId) return undefined;
+    return { ...this.state };
   }
 
   focus() {
@@ -217,19 +234,28 @@ export class ChatView {
   // ---- sending ----
 
   private async send() {
-    const text = this.input.value.trim();
-    if (!text || this.sending) return;
+    // 貼り付けの終了シーケンスなどを PTY の操作キーとして解釈させない。
+    const text = this.input.value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim();
+    if ((!text && !this.images.length) || this.sending) return;
     this.sending = true;
     this.input.value = "";
     this.autosize();
-    this.pending.push(text);
+    const images = this.images.take();
+    const pending: PendingMessage = { role: "user", text, images, prompt: images.length ? "" : text };
+    this.pending.push(pending);
     this.renderLog();
     this.syncChrome();
     this.scheduleLive();
     try {
-      await this.host.submit(text);
+      if (images.length) pending.prompt = await imagePrompt(images, text);
+      await this.host.submit(pending.prompt);
     } catch (e) {
-      this.pending = this.pending.filter((p) => p !== text);
+      this.pending = this.pending.filter((entry) => entry !== pending);
+      if (images.length) this.images.restore(images);
+      if (!this.input.value) {
+        this.input.value = text;
+        this.autosize();
+      }
       this.entries.push({ role: "error", text: String(e) });
       this.renderLog();
     } finally {
@@ -241,18 +267,23 @@ export class ChatView {
 
   /** 入力欄が空で作業中なら、送信ボタンは中断ボタンになる */
   private stopMode(): boolean {
-    return this.host.busy() && !this.sending && !this.input.value.trim();
+    return this.host.busy() && !this.sending && !this.images.length && !this.input.value.trim();
   }
 
-  private newConversation() {
-    if (this.host.agentKind() !== "claude") return;
+  private async newConversation() {
+    if (this.sending || this.host.agentKind() !== "claude") return;
+    const agent = await this.host.liveAgent().catch(() => null);
+    if (agent !== "claude" || !this.visible() || this.sending || this.host.choicePrompt() || this.host.waiting()) return;
+    this.host.resetSession();
     this.host.sendRaw("/clear\r");
     this.entries = [];
     this.pending = [];
+    this.sentImages.clear();
     this.state.sessionId = undefined;
     this.transcriptSize = undefined;
     this.transcriptId = undefined;
     this.renderLog();
+    this.syncChrome();
     this.host.save();
     this.focus();
   }
@@ -260,22 +291,22 @@ export class ChatView {
   // ---- syncing with the terminal ----
 
   private visible(): boolean {
-    return this.state.mode === "chat" || this.state.mode === "split";
+    return this.host.visible() && (this.state.mode === "chat" || this.state.mode === "split");
   }
 
   private onShown() {
     requestAnimationFrame(() => this.scrollLog());
-    this.syncChrome();
-    void this.syncFromTranscript();
-    this.scheduleLive();
+    this.onTerminalActivity();
   }
 
   /** 表示中かつ作業中（または送信直後）の間だけ、短い間隔で読み直す */
   private scheduleLive() {
     if (this.liveTimer || !this.visible()) return;
-    if (!this.host.busy() && !this.pending.length && !this.sending) return;
+    // / コマンドや Codex の入力は Claude のログに現れない。仮表示だけでは監視を続けない。
+    if (!this.host.busy() && !this.sending) return;
     this.liveTimer = window.setTimeout(() => {
       this.liveTimer = 0;
+      if (!this.visible()) return;
       this.syncChrome();
       void this.syncFromTranscript().then(() => this.scheduleLive());
     }, LIVE_SYNC_MS);
@@ -286,33 +317,49 @@ export class ChatView {
     this.liveTimer = 0;
   }
 
-  async syncFromTranscript() {
-    if (this.syncing) return;
-    const id = this.host.tuiSessionId() ?? this.state.sessionId;
+  private async syncFromTranscript() {
+    if (this.syncing) {
+      this.resync = true;
+      return;
+    }
+    const id = this.sessionId;
     if (!id) return;
     if (id !== this.transcriptId) {
       this.transcriptId = id;
       this.transcriptSize = undefined;
     }
     this.syncing = true;
-    try {
+    const read = async () => {
+      if (!this.visible() || this.sessionId !== id) return;
       const r = await invoke<{ found: boolean; unchanged: boolean; size: number; entries: ChatEntry[] }>(
         "chat_transcript",
         { sessionId: id, knownSize: this.transcriptSize ?? null },
       );
-      if (!r.found || r.unchanged || this.transcriptId !== id) return;
+      if (!this.visible() || !r.found || r.unchanged || this.transcriptId !== id || this.sessionId !== id) return;
       this.transcriptSize = r.size;
-      this.state.sessionId = id;
+      if (this.state.sessionId !== id) {
+        this.state.sessionId = id;
+        this.host.save();
+      }
       this.entries = r.entries;
       // 会話ファイルに現れた入力は仮表示から外す
       const users = new Set(r.entries.filter((e) => e.role === "user").map((e) => e.text.trim()));
-      this.pending = this.pending.filter((p) => !users.has(p));
+      this.pending = this.pending.filter((p) => {
+        if (!p.prompt || !users.has(p.prompt)) return true;
+        if (p.images.length) {
+          this.sentImages.set(p.prompt, p);
+          if (this.sentImages.size > 8) this.sentImages.delete(this.sentImages.keys().next().value!);
+        }
+        return false;
+      });
       this.renderLog();
-      this.host.save();
-    } catch (e) {
-      console.error("chat_transcript failed:", e);
-    } finally {
-      this.syncing = false;
+    };
+    transcriptQueue = transcriptQueue.then(read).catch((e) => console.error("chat_transcript failed:", e));
+    await transcriptQueue;
+    this.syncing = false;
+    if (this.resync) {
+      this.resync = false;
+      if (this.visible()) void this.syncFromTranscript();
     }
   }
 
@@ -320,9 +367,12 @@ export class ChatView {
 
   private renderLog() {
     const atBottom = this.logEl.scrollHeight - this.logEl.scrollTop - this.logEl.clientHeight < 40;
-    const rows = this.entries.map((e) => this.renderEntry(e));
+    const rows = this.entries.map((entry) => {
+      const sent = entry.role === "user" ? this.sentImages.get(entry.text.trim()) : undefined;
+      return this.renderEntry(sent ?? entry, sent?.images);
+    });
     for (const p of this.pending) {
-      const row = this.renderEntry({ role: "user", text: p });
+      const row = this.renderEntry(p, p.images);
       row.classList.add("is-pending");
       rows.push(row);
     }
@@ -331,7 +381,7 @@ export class ChatView {
     if (atBottom || this.pending.length) this.scrollLog();
   }
 
-  private renderEntry(entry: ChatEntry): HTMLDivElement {
+  private renderEntry(entry: ChatEntry, images?: ChatImage[]): HTMLDivElement {
     const row = document.createElement("div");
     row.className = `chat-msg chat-${entry.role}`;
     const body = document.createElement("div");
@@ -346,6 +396,7 @@ export class ChatView {
       detail.textContent = entry.text;
       body.append(name, detail);
     } else body.textContent = entry.text;
+    if (images?.length) body.prepend(...images.map((image) => image.preview));
     row.append(body);
     return row;
   }
@@ -357,6 +408,10 @@ export class ChatView {
   private autosize() {
     this.input.style.height = "auto";
     this.input.style.height = `${Math.min(this.input.scrollHeight, 240)}px`;
+  }
+
+  refreshStatus() {
+    if (this.visible()) this.syncChrome();
   }
 
   private syncChrome() {
@@ -374,12 +429,12 @@ export class ChatView {
   }
 
   /**
-   * ターミナルが選択肢を出していれば、その質問と選択肢をボタンで出す（番号キーを送る）。
+   * ターミナルが選択肢を出していれば、その質問と選択肢をボタンで出す。
    * 選択肢として読めない入力待ちは、ターミナルを表示する案内だけにする。
    */
   private renderStatus(waiting: boolean) {
     const prompt = this.host.choicePrompt();
-    const key = prompt ? JSON.stringify(prompt) : waiting ? "waiting" : "";
+    const key = prompt ? JSON.stringify([this.mode, getLang(), prompt]) : waiting ? this.mode : "";
     if (this.statusEl.dataset.key === key) return;
     this.statusEl.dataset.key = key;
     this.statusEl.hidden = !key;
@@ -395,26 +450,48 @@ export class ChatView {
       }
       return;
     }
+    // 表示だけを整える。送信前の照合とカーソル移動はターミナルの原文を使う。
+    const displayText = (text: string) => getLang() === "ja" ? jaTerminalChoices.get(text) ?? text : text;
     const q = document.createElement("div");
     q.className = "chat-choice-question";
-    q.textContent = prompt.question || t("chat.choose");
+    q.textContent = displayText(prompt.question) || t("chat.choose");
+    this.statusEl.replaceChildren(q);
+    if (prompt.detail) {
+      const detail = document.createElement("div");
+      detail.className = "chat-choice-detail";
+      detail.textContent = prompt.detail;
+      this.statusEl.append(detail);
+    }
     const opts = document.createElement("div");
     opts.className = "chat-choice-options";
     for (const o of prompt.options) {
       const b = document.createElement("button");
       b.className = `chat-choice${o.selected ? " is-selected" : ""}`;
-      b.textContent = o.label;
+      b.textContent = displayText(o.label);
+      if (b.textContent !== o.label) b.title = o.label;
       b.onclick = () => this.answer(prompt, o.index);
       opts.append(b);
     }
-    this.statusEl.replaceChildren(q, opts);
+    if (this.mode === "chat") {
+      opts.append(this.button(t("chat.showTerminal"), () => this.setMode("split")));
+    }
+    this.statusEl.append(opts);
   }
 
   /** 矢印キーで選んで Enter（番号付き・番号なしのどちらのメニューでも効く） */
-  private answer(prompt: ChoicePrompt, index: number) {
-    this.host.sendRaw(choiceKeys(prompt, index));
-    this.statusEl.dataset.key = "";
-    window.setTimeout(() => this.syncChrome(), 400);
+  private async answer(prompt: ChoicePrompt, index: number) {
+    if (this.answering) return;
+    this.answering = true;
+    try {
+      // 表示後にターミナル側で選択が変わった場合、古い矢印や Enter は送らない。
+      const agent = await this.host.liveAgent().catch(() => null);
+      if (!this.visible() || !agent || JSON.stringify(this.host.choicePrompt()) !== JSON.stringify(prompt)) return;
+      this.host.sendRaw(choiceKeys(prompt, index));
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+    } finally {
+      this.answering = false;
+      this.refreshStatus();
+    }
   }
 
   private syncModeButtons() {

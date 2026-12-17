@@ -452,6 +452,11 @@ if (!w.__TAURI_INTERNALS__) {
           if (text === undefined) throw new Error(`no such file (mock): ${path}`);
           return { text, truncated: false, binary: false };
         }
+        case "chat_store_image": {
+          const n = ((w.__storedImages as number) ?? 0) + 1;
+          w.__storedImages = n;
+          return `/mock/chat-images/paste-${n}.png`;
+        }
         case "fs_read_image": {
           // 1x1 PNG。raw IPC response と同様、数値配列ではなくバイト列を返す。
           const base64 =

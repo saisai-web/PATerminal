@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) mod changes;
 pub(crate) mod codex_config;
+pub(crate) mod images;
 pub(crate) mod list;
 pub(crate) mod prompts;
 pub(crate) mod signal;
